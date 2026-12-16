@@ -1,0 +1,32 @@
+{
+  "expo": {
+    "name": "TokoHadir",
+    "slug": "tokohadir-staff",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "dark",
+    "android": {
+      "package": "id.tokohadir.staff",
+      "versionCode": 1,
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "CAMERA"
+      ]
+    },
+    "plugins": [
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "TokoHadir memerlukan lokasi GPS untuk memverifikasi kehadiran Anda di area toko."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "TokoHadir memerlukan kamera depan untuk foto selfie absensi langsung."
+        }
+      ]
+    ]
+  }
+}
