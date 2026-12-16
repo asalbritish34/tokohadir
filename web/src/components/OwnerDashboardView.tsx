@@ -1,0 +1,366 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  Check,
+  Clock,
+  LogOut,
+  MapPin,
+  Radio,
+  Users,
+  X,
+} from "lucide-react";
+import { supabase } from "@/lib/supabase";
+import type { AttendanceLog, LeaveRequest, Store, UserProfile } from "@/types/database";
+
+interface Props {
+  owner: UserProfile;
+  store: Store;
+  onLogout: () => void;
+}
+
+export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
+  const [staffList, setStaffList] = useState<UserProfile[]>([]);
+  const [logs, setLogs] = useState<AttendanceLog[]>([]);
+  const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
+  const [radius, setRadius] = useState<number>(store.geofence_radius_m);
+  const [filter, setFilter] = useState<"all" | "hadir" | "izin" | "belum">("all");
+  const [previewPhoto, setPreviewPhoto] = useState<{
+    name: string;
+    url: string;
+    detail: string;
+  } | null>(null);
+
+  const loadData = useCallback(async () => {
+    if (!supabase) return;
+    const today = new Date().toISOString().slice(0, 10);
+
+    const [{ data: usersData }, { data: logsData }, { data: leavesData }] =
+      await Promise.all([
+        supabase
+          .from("users")
+          .select("*")
+          .eq("store_id", store.id)
+          .eq("role", "staff")
+          .eq("is_active", true),
+        supabase
+          .from("attendance_logs")
+          .select("*")
+          .eq("store_id", store.id)
+          .eq("attendance_date", today),
+        supabase
+          .from("leave_requests")
+          .select("*")
+          .eq("store_id", store.id)
+          .order("created_at", { ascending: false })
+          .limit(20),
+      ]);
+
+    if (usersData) setStaffList(usersData as UserProfile[]);
+    if (logsData) setLogs(logsData as AttendanceLog[]);
+    if (leavesData) setLeaves(leavesData as LeaveRequest[]);
+  }, [store.id]);
+
+  useEffect(() => {
+    loadData();
+    if (!supabase) return;
+
+    const channel = supabase
+      .channel(`owner-live-${store.id}`)
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "attendance_logs", filter: `store_id=eq.${store.id}` },
+        () => loadData()
+      )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "leave_requests", filter: `store_id=eq.${store.id}` },
+        () => loadData()
+      )
+      .subscribe();
+
+    return () => {
+      supabase?.removeChannel(channel);
+    };
+  }, [loadData, store.id]);
+
+  const updateRadius = async (nextRadius: number) => {
+    setRadius(nextRadius);
+    if (!supabase) return;
+    await supabase
+      .from("stores")
+      .update({ geofence_radius_m: nextRadius })
+      .eq("id", store.id);
+  };
+
+  const reviewLeave = async (leaveId: string, decision: "approved" | "rejected") => {
+    if (!supabase) return;
+    await supabase
+      .from("leave_requests")
+      .update({
+        status: decision,
+        reviewed_by: owner.id,
+        reviewed_at: new Date().toISOString(),
+      })
+      .eq("id", leaveId);
+    loadData();
+  };
+
+  const presentIds = new Set(logs.map((l) => l.user_id));
+  const approvedLeaveIds = new Set(
+    leaves.filter((l) => l.status === "approved").map((l) => l.user_id)
+  );
+  const pendingLeaves = leaves.filter((l) => l.status === "pending");
+
+  const filteredStaff = staffList.filter((s) => {
+    if (filter === "hadir") return presentIds.has(s.id);
+    if (filter === "izin") return approvedLeaveIds.has(s.id);
+    if (filter === "belum") return !presentIds.has(s.id) && !approvedLeaveIds.has(s.id);
+    return true;
+  });
+
+  return (
+    <div className="mx-auto max-w-6xl px-4 py-6 space-y-6">
+      <header className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-400">
+            <Radio className="h-3.5 w-3.5 animate-pulse" />
+            <span>LIVE MONITORING • {store.name}</span>
+          </div>
+          <h1 className="text-2xl font-extrabold text-white">
+            Dashboard Pemilik Toko
+          </h1>
+          <p className="text-xs text-slate-400">
+            Pemantau: {owner.full_name} • Radius Aktif: {radius}m
+          </p>
+        </div>
+        <button
+          onClick={onLogout}
+          className="glass-card rounded-xl px-4 py-2 text-sm text-slate-300 hover:text-white inline-flex items-center gap-2"
+        >
+          <LogOut className="h-4 w-4" />
+          Keluar
+        </button>
+      </header>
+
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="glass-card rounded-2xl p-4">
+          <p className="text-xs text-slate-400">Total Karyawan</p>
+          <p className="text-3xl font-extrabold text-white mt-1">{staffList.length}</p>
+        </div>
+        <div className="glass-card rounded-2xl p-4 border-emerald-500/30">
+          <p className="text-xs text-emerald-300">Sudah Hadir</p>
+          <p className="text-3xl font-extrabold text-emerald-400 mt-1">{logs.length}</p>
+        </div>
+        <div className="glass-card rounded-2xl p-4 border-amber-500/30">
+          <p className="text-xs text-amber-300">Izin / Sakit</p>
+          <p className="text-3xl font-extrabold text-amber-400 mt-1">
+            {approvedLeaveIds.size}
+          </p>
+        </div>
+        <div className="glass-card rounded-2xl p-4">
+          <p className="text-xs text-slate-400">Belum Absen</p>
+          <p className="text-3xl font-extrabold text-slate-200 mt-1">
+            {Math.max(0, staffList.length - logs.length - approvedLeaveIds.size)}
+          </p>
+        </div>
+      </section>
+
+      <div className="grid lg:grid-cols-3 gap-6">
+        <section className="lg:col-span-2 glass-card rounded-2xl p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="font-bold text-white flex items-center gap-2">
+              <Users className="h-4 w-4 text-emerald-400" />
+              Daftar Kehadiran Hari Ini
+            </h2>
+            <div className="flex gap-1.5">
+              {(["all", "hadir", "izin", "belum"] as const).map((tab) => (
+                <button
+                  key={tab}
+                  onClick={() => setFilter(tab)}
+                  className={`px-3 py-1 rounded-lg text-xs font-semibold capitalize ${
+                    filter === tab
+                      ? "bg-emerald-500/20 text-emerald-300 border border-emerald-500/40"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  {tab === "all" ? "Semua" : tab}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {filteredStaff.length === 0 && (
+              <p className="text-sm text-slate-400 py-6 text-center">
+                Belum ada data karyawan pada filter ini.
+              </p>
+            )}
+            {filteredStaff.map((staff) => {
+              const log = logs.find((l) => l.user_id === staff.id);
+              const isLeave = approvedLeaveIds.has(staff.id);
+              return (
+                <div
+                  key={staff.id}
+                  className="flex items-center justify-between gap-3 rounded-xl bg-slate-900/60 border border-slate-800 p-3"
+                >
+                  <div className="flex items-center gap-3">
+                    {log ? (
+                      <button
+                        onClick={() =>
+                          setPreviewPhoto({
+                            name: staff.full_name,
+                            url: log.selfie_photo_url,
+                            detail: `${new Date(log.clock_in_at).toLocaleTimeString(
+                              "id-ID"
+                            )} • Jarak ${log.distance_meters}m`,
+                          })
+                        }
+                        className="relative h-12 w-12 rounded-xl overflow-hidden border border-emerald-400/60 shrink-0"
+                      >
+                        <img
+                          src={log.selfie_photo_url}
+                          alt={staff.full_name}
+                          className="h-full w-full object-cover"
+                        />
+                      </button>
+                    ) : (
+                      <div className="h-12 w-12 rounded-xl bg-slate-800 flex items-center justify-center text-slate-400 font-bold">
+                        {staff.full_name.slice(0, 2).toUpperCase()}
+                      </div>
+                    )}
+                    <div>
+                      <p className="font-semibold text-sm text-white">
+                        {staff.full_name}
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        {staff.job_title || "Staf"} •{" "}
+                        {log
+                          ? `Masuk ${new Date(log.clock_in_at).toLocaleTimeString("id-ID", {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })} (${log.distance_meters}m)`
+                          : isLeave
+                          ? "Izin / Sakit Disetujui"
+                          : "Belum Absen"}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                      log
+                        ? "bg-emerald-500/15 text-emerald-300"
+                        : isLeave
+                        ? "bg-amber-500/15 text-amber-300"
+                        : "bg-slate-800 text-slate-400"
+                    }`}
+                  >
+                    {log ? log.status : isLeave ? "izin" : "belum"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        <aside className="space-y-6">
+          <div className="glass-card rounded-2xl p-5 space-y-3">
+            <h2 className="font-bold text-white flex items-center gap-2">
+              <MapPin className="h-4 w-4 text-cyan-400" />
+              Radius Geofencing Toko
+            </h2>
+            <p className="text-xs text-slate-400">
+              Geser untuk mengatur jarak toleransi absensi karyawan (10m – 100m).
+            </p>
+            <input
+              type="range"
+              min={10}
+              max={100}
+              step={5}
+              value={radius}
+              onChange={(e) => updateRadius(Number(e.target.value))}
+              className="w-full accent-emerald-400"
+            />
+            <div className="flex justify-between text-xs font-semibold text-emerald-300">
+              <span>10m</span>
+              <span>Aktif: {radius} Meter</span>
+              <span>100m</span>
+            </div>
+          </div>
+
+          <div className="glass-card rounded-2xl p-5 space-y-3">
+            <h2 className="font-bold text-white flex items-center gap-2">
+              <Clock className="h-4 w-4 text-amber-400" />
+              Pengajuan Izin Masuk ({pendingLeaves.length})
+            </h2>
+            {pendingLeaves.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                Tidak ada pengajuan izin yang menunggu persetujuan.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {pendingLeaves.map((req) => {
+                  const requester = staffList.find((s) => s.id === req.user_id);
+                  return (
+                    <div
+                      key={req.id}
+                      className="rounded-xl bg-slate-900/70 border border-slate-800 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-sm font-semibold text-white">
+                          {requester?.full_name || "Karyawan"}
+                        </span>
+                        <span className="text-xs uppercase font-bold text-amber-300">
+                          {req.leave_type}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300">{req.reason}</p>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => reviewLeave(req.id, "approved")}
+                          className="flex-1 rounded-lg bg-emerald-500/20 text-emerald-300 py-1.5 text-xs font-semibold inline-flex items-center justify-center gap-1"
+                        >
+                          <Check className="h-3.5 w-3.5" /> Setujui
+                        </button>
+                        <button
+                          onClick={() => reviewLeave(req.id, "rejected")}
+                          className="flex-1 rounded-lg bg-rose-500/20 text-rose-300 py-1.5 text-xs font-semibold inline-flex items-center justify-center gap-1"
+                        >
+                          <X className="h-3.5 w-3.5" /> Tolak
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {previewPhoto && (
+        <div className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4">
+          <div className="glass-card rounded-3xl max-w-md w-full p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="font-bold text-white">{previewPhoto.name}</p>
+                <p className="text-xs text-slate-400">{previewPhoto.detail}</p>
+              </div>
+              <button
+                onClick={() => setPreviewPhoto(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <img
+              src={previewPhoto.url}
+              alt={previewPhoto.name}
+              className="w-full rounded-2xl object-cover"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
