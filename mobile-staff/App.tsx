@@ -45,7 +45,16 @@ interface Store {
   latitude: number;
   longitude: number;
   geofence_radius_m: number;
+  theme_preset?: string;
 }
+
+const THEME_BG_MAP: Record<string, { bg: string; accent: string }> = {
+  "emerald-slate": { bg: "#070B14", accent: "#34D399" },
+  "ocean-blue": { bg: "#060D1F", accent: "#3B82F6" },
+  "warm-amber": { bg: "#140D06", accent: "#F59E0B" },
+  "royal-violet": { bg: "#10091D", accent: "#A855F7" },
+  "clean-light": { bg: "#0F172A", accent: "#10B981" },
+};
 
 interface AttendanceLog {
   id: string;
@@ -616,14 +625,20 @@ export default function App() {
     outputRange: [0.6, 0],
   });
 
+  const themeColors =
+    THEME_BG_MAP[store.theme_preset ?? "emerald-slate"] ??
+    THEME_BG_MAP["emerald-slate"];
+
   return (
-    <SafeAreaView style={styles.screen}>
-      <StatusBar barStyle="light-content" backgroundColor="#070B14" />
+    <SafeAreaView style={[styles.screen, { backgroundColor: themeColors.bg }]}>
+      <StatusBar barStyle="light-content" backgroundColor={themeColors.bg} />
       <ScrollView contentContainerStyle={styles.mainScroll}>
         {/* Header */}
         <View style={styles.rowBetween}>
           <View>
-            <Text style={styles.storeTag}>{store.name}</Text>
+            <Text style={[styles.storeTag, { color: themeColors.accent }]}>
+              {store.name}
+            </Text>
             <Text style={styles.greeting}>Halo, {user.full_name}</Text>
             <Text style={styles.jobSub}>
               {user.job_title || "Karyawan"} • Shift 08:00 - 17:00

@@ -7,6 +7,7 @@ export interface Store {
   latitude: number;
   longitude: number;
   geofence_radius_m: number;
+  theme_preset?: string;
   is_active: boolean;
 }
 

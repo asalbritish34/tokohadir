@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { getThemePreset, STORE_THEMES, type ThemePresetId } from "@/lib/themes";
 import { downloadCsvFile, parseStaffCsv } from "@/lib/csv";
 import type { AttendanceLog, LeaveRequest, Store, UserProfile } from "@/types/database";
 
@@ -32,6 +33,9 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
   const [logs, setLogs] = useState<AttendanceLog[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [radius, setRadius] = useState<number>(store.geofence_radius_m);
+  const [themeId, setThemeId] = useState<ThemePresetId>(
+    getThemePreset(store.theme_preset).id
+  );
   const [filter, setFilter] = useState<"all" | "hadir" | "izin" | "belum">("all");
   const [previewPhoto, setPreviewPhoto] = useState<{
     name: string;
@@ -128,6 +132,15 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
     await supabase
       .from("stores")
       .update({ geofence_radius_m: nextRadius })
+      .eq("id", store.id);
+  };
+
+  const updateTheme = async (nextTheme: ThemePresetId) => {
+    setThemeId(nextTheme);
+    if (!supabase) return;
+    await supabase
+      .from("stores")
+      .update({ theme_preset: nextTheme })
       .eq("id", store.id);
   };
 
@@ -383,8 +396,14 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
     return true;
   });
 
+  const activeTheme = getThemePreset(themeId);
+
   return (
-    <div className="mx-auto max-w-6xl px-4 py-6 space-y-6">
+    <div
+      className="min-h-screen transition-all duration-300"
+      style={{ background: activeTheme.bgStyle }}
+    >
+      <div className="mx-auto max-w-6xl px-4 py-6 space-y-6">
       <header className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-400">
@@ -627,6 +646,35 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
                 <span>100m</span>
               </div>
             </div>
+
+            <div className="pt-2 border-t border-slate-800 space-y-2">
+              <p className="text-xs text-slate-400">
+                Tema &amp; Background Toko (Web &amp; APK):
+              </p>
+              <div className="grid grid-cols-5 gap-2">
+                {STORE_THEMES.map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => updateTheme(t.id)}
+                    title={t.label}
+                    className={`rounded-xl p-2 flex flex-col items-center gap-1 border text-[10px] ${
+                      themeId === t.id
+                        ? "border-emerald-400 bg-emerald-500/15 text-white font-bold"
+                        : "border-slate-700 text-slate-400 hover:border-slate-500"
+                    }`}
+                  >
+                    <span
+                      className="h-4 w-4 rounded-full border border-white/30"
+                      style={{ backgroundColor: t.swatch }}
+                    />
+                    <span className="truncate w-full text-center">
+                      {t.label.split(" ")[0]}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </div>
           </form>
 
           <div className="glass-card rounded-2xl p-5 space-y-4">
@@ -817,6 +865,7 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
           </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

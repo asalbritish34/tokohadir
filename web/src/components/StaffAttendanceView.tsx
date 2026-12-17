@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { getThemePreset } from "@/lib/themes";
 import { calculateHaversineMeters, getOrCreateDeviceId } from "@/lib/geofence";
 import type { Store, UserProfile } from "@/types/database";
 
@@ -209,9 +210,11 @@ export default function StaffAttendanceView({ user, store, onLogout }: Props) {
   };
 
   const inRadius = distanceM !== null && distanceM <= store.geofence_radius_m;
+  const activeTheme = getThemePreset(store.theme_preset);
 
   return (
-    <div className="mx-auto max-w-md px-4 py-6 space-y-5">
+    <div className="min-h-screen" style={{ background: activeTheme.bgStyle }}>
+      <div className="mx-auto max-w-md px-4 py-6 space-y-5">
       <header className="flex items-center justify-between">
         <div>
           <p className="text-xs uppercase tracking-wider text-emerald-400 font-semibold">
@@ -389,6 +392,7 @@ export default function StaffAttendanceView({ user, store, onLogout }: Props) {
           </form>
         </div>
       )}
+      </div>
     </div>
   );
 }
