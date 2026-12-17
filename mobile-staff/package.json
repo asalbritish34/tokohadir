@@ -1,21 +1,24 @@
 {
   "name": "tokohadir-mobile-staff",
   "version": "1.0.0",
-  "main": "expo-router/entry",
+  "main": "index.ts",
   "scripts": {
     "start": "expo start",
-    "android": "expo start --android",
-    "typecheck": "tsc --noEmit"
+    "android": "expo run:android",
+    "typecheck": "tsc --noEmit",
+    "ios": "expo run:ios"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.1",
     "expo": "~52.0.0",
     "expo-application": "~6.0.0",
     "expo-camera": "~16.0.0",
+    "expo-linear-gradient": "~14.0.2",
     "expo-location": "~18.0.0",
     "expo-secure-store": "~14.0.0",
     "react": "18.3.1",
-    "react-native": "0.76.5"
+    "react-native": "0.76.5",
+    "react-native-svg": "15.8.0"
   },
   "devDependencies": {
     "@types/react": "~18.3.12",

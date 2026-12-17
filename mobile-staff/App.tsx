@@ -1,8 +1,13 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Animated,
+  Linking,
+  Modal,
   SafeAreaView,
+  ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -11,8 +16,18 @@ import {
 } from "react-native";
 import * as Location from "expo-location";
 import { CameraView, useCameraPermissions } from "expo-camera";
+import { LinearGradient } from "expo-linear-gradient";
+import Svg, { Path } from "react-native-svg";
+import BuildingSilhouette from "./src/components/BuildingSilhouette";
 import { supabase } from "./src/lib/supabase";
-import { calculateHaversineMeters, getStableDeviceId } from "./src/lib/security";
+import {
+  base64ToUint8Array,
+  calculateHaversineMeters,
+  getStableDeviceId,
+} from "./src/lib/security";
+
+type AuthStep = "splash" | "role" | "pin";
+type MainTab = "absen" | "riwayat";
 
 interface StaffUser {
   id: string;
@@ -20,23 +35,61 @@ interface StaffUser {
   full_name: string;
   job_title: string | null;
   phone_number: string;
+  bound_device_id: string | null;
 }
 
 interface Store {
   id: string;
   name: string;
+  address: string | null;
   latitude: number;
   longitude: number;
   geofence_radius_m: number;
 }
 
+interface AttendanceLog {
+  id: string;
+  attendance_date: string;
+  clock_in_at: string;
+  distance_meters: number;
+  status: "hadir" | "terlambat";
+}
+
+function MapPinIcon({ color = "#070B14", size = 34 }: { color?: string; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z"
+        stroke={color}
+        strokeWidth={2.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1115 0z"
+        stroke={color}
+        strokeWidth={2.2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
 export default function App() {
+  const [step, setStep] = useState<AuthStep>("splash");
+  const [tab, setTab] = useState<MainTab>("absen");
+  const [defaultStore, setDefaultStore] = useState<Store | null>(null);
+
   const [phone, setPhone] = useState("");
   const [pin, setPin] = useState("");
   const [loading, setLoading] = useState(false);
+
   const [user, setUser] = useState<StaffUser | null>(null);
   const [store, setStore] = useState<Store | null>(null);
+  const [history, setHistory] = useState<AttendanceLog[]>([]);
 
+  const [now, setNow] = useState(new Date());
   const [coords, setCoords] = useState<{
     lat: number;
     lng: number;
@@ -44,10 +97,68 @@ export default function App() {
     mocked: boolean;
   } | null>(null);
   const [distanceM, setDistanceM] = useState<number | null>(null);
+
   const [cameraOpen, setCameraOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
+  const [leaveType, setLeaveType] = useState<"izin" | "sakit">("izin");
+  const [leaveReason, setLeaveReason] = useState("");
+
   const [cameraPermission, requestCameraPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView | null>(null);
 
+  const splashBar = useRef(new Animated.Value(0.25)).current;
+  const radarPulse = useRef(new Animated.Value(0)).current;
+
+  // Splash Screen timer + load store info
+  useEffect(() => {
+    Animated.timing(splashBar, {
+      toValue: 1,
+      duration: 1500,
+      useNativeDriver: false,
+    }).start();
+
+    (async () => {
+      const { data } = await supabase
+        .from("stores")
+        .select("*")
+        .eq("is_active", true)
+        .limit(1);
+      if (data?.[0]) setDefaultStore(data[0] as Store);
+    })();
+
+    const t = setTimeout(() => {
+      setStep((prev) => (prev === "splash" ? "role" : prev));
+    }, 1800);
+    return () => clearTimeout(t);
+  }, [splashBar]);
+
+  // Live clock + radar pulse animation
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000);
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(radarPulse, { toValue: 1, duration: 1400, useNativeDriver: true }),
+        Animated.timing(radarPulse, { toValue: 0, duration: 0, useNativeDriver: true }),
+      ])
+    );
+    loop.start();
+    return () => {
+      clearInterval(timer);
+      loop.stop();
+    };
+  }, [radarPulse]);
+
+  const loadHistory = useCallback(async (userId: string) => {
+    const { data } = await supabase
+      .from("attendance_logs")
+      .select("id, attendance_date, clock_in_at, distance_meters, status")
+      .eq("user_id", userId)
+      .order("attendance_date", { ascending: false })
+      .limit(30);
+    if (data) setHistory(data as AttendanceLog[]);
+  }, []);
+
+  // Watch GPS when logged in
   useEffect(() => {
     if (!user || !store) return;
     let subscription: Location.LocationSubscription | null = null;
@@ -58,13 +169,8 @@ export default function App() {
         Alert.alert("Izin Lokasi Diperlukan", "Aktifkan izin GPS untuk absen.");
         return;
       }
-
       subscription = await Location.watchPositionAsync(
-        {
-          accuracy: Location.Accuracy.High,
-          timeInterval: 4000,
-          distanceInterval: 2,
-        },
+        { accuracy: Location.Accuracy.High, timeInterval: 3500, distanceInterval: 2 },
         (loc) => {
           const lat = loc.coords.latitude;
           const lng = loc.coords.longitude;
@@ -88,6 +194,13 @@ export default function App() {
     };
   }, [user, store]);
 
+  const handlePinKey = (digit: string) => {
+    if (pin.length < 6) {
+      const next = pin + digit;
+      setPin(next);
+    }
+  };
+
   const handleLogin = async () => {
     if (!phone.trim() || pin.trim().length !== 6) {
       Alert.alert("Input Tidak Valid", "Masukkan Nomor HP dan PIN 6 digit.");
@@ -106,7 +219,7 @@ export default function App() {
       if (uErr) throw uErr;
       const found = usersData?.[0];
       if (!found || (found.pin_hash && found.pin_hash !== pin.trim())) {
-        throw new Error("Nomor HP atau PIN tidak sesuai.");
+        throw new Error("Nomor HP atau PIN 6-digit tidak sesuai.");
       }
 
       const { data: storeData, error: sErr } = await supabase
@@ -118,6 +231,7 @@ export default function App() {
       if (sErr || !storeData) throw new Error("Data toko tidak ditemukan.");
       setUser(found as StaffUser);
       setStore(storeData as Store);
+      loadHistory(found.id);
     } catch (err) {
       Alert.alert("Gagal Masuk", err instanceof Error ? err.message : "Error");
     } finally {
@@ -129,7 +243,7 @@ export default function App() {
     if (coords?.mocked) {
       Alert.alert(
         "Fake GPS Terdeteksi",
-        "Nonaktifkan aplikasi lokasi palsu (Mock Location) untuk melakukan absensi."
+        "Nonaktifkan aplikasi lokasi palsu (Mock Location) untuk absen."
       );
       return;
     }
@@ -152,18 +266,22 @@ export default function App() {
     setLoading(true);
     try {
       const photo = await cameraRef.current.takePictureAsync({
-        quality: 0.7,
-        base64: false,
+        quality: 0.65,
+        base64: true,
       });
-      if (!photo?.uri) throw new Error("Gagal mengambil foto.");
+      if (!photo?.base64) {
+        throw new Error("Gagal mengambil data foto selfie.");
+      }
 
-      const response = await fetch(photo.uri);
-      const blob = await response.blob();
+      const bytes = base64ToUint8Array(photo.base64);
       const filePath = `${store.id}/${user.id}/${Date.now()}.jpg`;
 
       const { error: uploadErr } = await supabase.storage
         .from("selfies")
-        .upload(filePath, blob, { contentType: "image/jpeg" });
+        .upload(filePath, bytes, {
+          contentType: "image/jpeg",
+          upsert: false,
+        });
       if (uploadErr) throw uploadErr;
 
       const { data: pub } = supabase.storage.from("selfies").getPublicUrl(filePath);
@@ -184,9 +302,10 @@ export default function App() {
       }
 
       setCameraOpen(false);
+      loadHistory(user.id);
       Alert.alert(
         "Absen Berhasil",
-        `Tercatat pada jarak ${rpcRes.distance_meters}m (${rpcRes.status}).`
+        `Kehadiran tercatat (${rpcRes.distance_meters}m • ${rpcRes.status}).`
       );
     } catch (err) {
       Alert.alert("Gagal Absen", err instanceof Error ? err.message : "Error");
@@ -195,12 +314,181 @@ export default function App() {
     }
   };
 
+  const submitLeave = async () => {
+    if (!user || !store || !leaveReason.trim()) {
+      Alert.alert("Alasan Wajib Diisi", "Tuliskan alasan izin atau sakit.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const { error } = await supabase.from("leave_requests").insert({
+        store_id: store.id,
+        user_id: user.id,
+        leave_type: leaveType,
+        start_date: today,
+        end_date: today,
+        reason: leaveReason.trim(),
+      });
+      if (error) throw error;
+      setLeaveReason("");
+      setLeaveOpen(false);
+      Alert.alert("Terkirim", "Pengajuan izin/sakit berhasil dikirim ke pemilik toko.");
+    } catch (err) {
+      Alert.alert("Gagal", err instanceof Error ? err.message : "Error");
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // =========================================================================
+  // 1. SPLASH SCREEN
+  // =========================================================================
+  if (!user && step === "splash") {
+    const barWidth = splashBar.interpolate({
+      inputRange: [0, 1],
+      outputRange: ["20%", "100%"],
+    });
+    return (
+      <SafeAreaView style={styles.screen}>
+        <StatusBar barStyle="light-content" backgroundColor="#070B14" />
+        <BuildingSilhouette opacity={0.85} />
+        <View style={styles.splashContainer}>
+          <View style={styles.spacerTop} />
+          <View style={styles.brandCenter}>
+            <View style={styles.logoGlow} />
+            <LinearGradient
+              colors={["#34D399", "#14B8A6", "#22D3EE"]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 1 }}
+              style={styles.logoBox}
+            >
+              <MapPinIcon color="#070B14" size={38} />
+            </LinearGradient>
+            <Text style={styles.brandTitle}>TokoHadir</Text>
+            <Text style={styles.brandSub}>
+              {defaultStore?.name || "Toko Maju Jaya"} • Presensi Geofencing
+            </Text>
+          </View>
+
+          <View style={styles.splashStatusCard}>
+            <View style={styles.rowCenter}>
+              <ActivityIndicator size="small" color="#22D3EE" />
+              <Text style={styles.splashStatusText}>
+                Memeriksa sesi & izin lokasi GPS...
+              </Text>
+            </View>
+            <View style={styles.progressTrack}>
+              <Animated.View style={[styles.progressFill, { width: barWidth }]} />
+            </View>
+            <TouchableOpacity onPress={() => setStep("role")}>
+              <Text style={styles.skipLink}>Ketuk untuk lanjut sekarang</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  // =========================================================================
+  // 2. ROLE SELECTION SCREEN
+  // =========================================================================
+  if (!user && step === "role") {
+    return (
+      <SafeAreaView style={styles.screen}>
+        <StatusBar barStyle="light-content" backgroundColor="#070B14" />
+        <BuildingSilhouette opacity={0.55} />
+        <View style={styles.roleContainer}>
+          <View style={styles.brandHeaderSmall}>
+            <LinearGradient
+              colors={["#34D399", "#22D3EE"]}
+              style={styles.logoBoxSmall}
+            >
+              <MapPinIcon color="#070B14" size={22} />
+            </LinearGradient>
+            <View>
+              <Text style={styles.welcomeTitle}>Selamat Datang</Text>
+              <Text style={styles.welcomeSub}>
+                {defaultStore?.name || "Toko Maju Jaya"} • Radius Aktif{" "}
+                {defaultStore?.geofence_radius_m ?? 30}m
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.roleCards}>
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setStep("pin")}
+              style={styles.glassCard}
+            >
+              <View style={styles.roleCardRow}>
+                <LinearGradient
+                  colors={["#34D399", "#14B8A6"]}
+                  style={styles.roleIconBox}
+                >
+                  <Text style={styles.roleIconEmoji}>📱</Text>
+                </LinearGradient>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.roleCardTitle}>Masuk sebagai Karyawan</Text>
+                  <Text style={styles.roleCardDesc}>
+                    Absen GPS, foto selfie langsung & pengajuan izin
+                  </Text>
+                </View>
+              </View>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => Linking.openURL("https://tokohadir.vercel.app/")}
+              style={styles.glassCard}
+            >
+              <View style={styles.roleCardRow}>
+                <LinearGradient
+                  colors={["#FBBF24", "#F97316"]}
+                  style={styles.roleIconBox}
+                >
+                  <Text style={styles.roleIconEmoji}>🏪</Text>
+                </LinearGradient>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.roleCardTitle}>Masuk sebagai Pemilik Toko</Text>
+                  <Text style={styles.roleCardDesc}>
+                    Buka Dashboard Pemilik Live di tokohadir.vercel.app
+                  </Text>
+                </View>
+              </View>
+            </TouchableOpacity>
+          </View>
+
+          <Text style={styles.footerNote}>
+            Dilindungi Validasi Geofencing & Device Binding
+          </Text>
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  // =========================================================================
+  // 3. LOGIN PIN KARYAWAN (KEYPAD 6-DIGIT)
+  // =========================================================================
   if (!user || !store) {
     return (
-      <SafeAreaView style={styles.container}>
-        <View style={styles.card}>
-          <Text style={styles.title}>TokoHadir Staff</Text>
-          <Text style={styles.subtitle}>Login PIN Karyawan (Android APK)</Text>
+      <SafeAreaView style={styles.screen}>
+        <StatusBar barStyle="light-content" backgroundColor="#070B14" />
+        <View style={styles.pinContainer}>
+          <View style={styles.rowBetween}>
+            <TouchableOpacity onPress={() => setStep("role")}>
+              <Text style={styles.backText}>← Kembali</Text>
+            </TouchableOpacity>
+            <Text style={styles.deviceBadge}>🔒 Device Binding Aktif</Text>
+          </View>
+
+          <View style={{ alignItems: "center", gap: 6 }}>
+            <Text style={styles.pinTitle}>Login Karyawan</Text>
+            <Text style={styles.pinSub}>
+              Masukkan Nomor HP dan PIN 6-Digit Anda
+            </Text>
+          </View>
+
           <TextInput
             style={styles.input}
             placeholder="Nomor HP (cth: 08123456789)"
@@ -209,36 +497,82 @@ export default function App() {
             value={phone}
             onChangeText={setPhone}
           />
-          <TextInput
-            style={styles.input}
-            placeholder="PIN 6 Digit"
-            placeholderTextColor="#64748B"
-            secureTextEntry
-            keyboardType="number-pad"
-            maxLength={6}
-            value={pin}
-            onChangeText={setPin}
-          />
-          <TouchableOpacity
-            style={styles.primaryBtn}
-            onPress={handleLogin}
-            disabled={loading}
-          >
-            {loading ? (
-              <ActivityIndicator color="#070B14" />
-            ) : (
-              <Text style={styles.primaryBtnText}>Masuk</Text>
+
+          {/* 6 PIN Dots */}
+          <View style={styles.pinDotsRow}>
+            {[0, 1, 2, 3, 4, 5].map((idx) => (
+              <View
+                key={idx}
+                style={[
+                  styles.pinDotBox,
+                  pin.length > idx && styles.pinDotBoxFilled,
+                ]}
+              >
+                <Text style={styles.pinDotText}>
+                  {pin.length > idx ? "●" : ""}
+                </Text>
+              </View>
+            ))}
+          </View>
+
+          {/* Numeric Keypad */}
+          <View style={styles.keypad}>
+            {["1", "2", "3", "4", "5", "6", "7", "8", "9", "C", "0", "⌫"].map(
+              (key) => (
+                <TouchableOpacity
+                  key={key}
+                  style={styles.keyBtn}
+                  onPress={() => {
+                    if (key === "C") setPin("");
+                    else if (key === "⌫") setPin((p) => p.slice(0, -1));
+                    else handlePinKey(key);
+                  }}
+                >
+                  <Text style={styles.keyText}>{key}</Text>
+                </TouchableOpacity>
+              )
             )}
+          </View>
+
+          <TouchableOpacity
+            disabled={loading}
+            activeOpacity={0.85}
+            onPress={handleLogin}
+          >
+            <LinearGradient
+              colors={["#34D399", "#14B8A6", "#22D3EE"]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={styles.heroBtn}
+            >
+              {loading ? (
+                <ActivityIndicator color="#070B14" />
+              ) : (
+                <Text style={styles.heroBtnText}>Masuk Sekarang</Text>
+              )}
+            </LinearGradient>
           </TouchableOpacity>
         </View>
       </SafeAreaView>
     );
   }
 
+  // =========================================================================
+  // 4. KAMERA SELFIE LANGSUNG (OVAL GUIDE)
+  // =========================================================================
   if (cameraOpen) {
     return (
-      <SafeAreaView style={styles.container}>
-        <CameraView ref={cameraRef} style={styles.camera} facing="front" />
+      <SafeAreaView style={styles.screen}>
+        <View style={styles.cameraWrap}>
+          <CameraView ref={cameraRef} style={styles.camera} facing="front" />
+          <View style={styles.cameraOverlay} pointerEvents="none">
+            <Text style={styles.cameraHint}>Posisikan wajah di dalam oval</Text>
+            <View style={styles.faceOval} />
+            <Text style={styles.cameraLocBadge}>
+              📍 {distanceM ?? 0}m dari {store.name}
+            </Text>
+          </View>
+        </View>
         <View style={styles.cameraControls}>
           <TouchableOpacity
             style={styles.secondaryBtn}
@@ -247,125 +581,658 @@ export default function App() {
             <Text style={styles.secondaryBtnText}>Batal</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={styles.primaryBtn}
-            onPress={takeSelfieAndClockIn}
             disabled={loading}
+            onPress={takeSelfieAndClockIn}
+            style={{ flex: 2 }}
           >
-            <Text style={styles.primaryBtnText}>
-              {loading ? "Mengirim..." : "Ambil Foto & Absen"}
-            </Text>
+            <LinearGradient
+              colors={["#34D399", "#22D3EE"]}
+              style={styles.heroBtn}
+            >
+              <Text style={styles.heroBtnText}>
+                {loading ? "Mengirim..." : "Ambil Foto & Kirim Absen"}
+              </Text>
+            </LinearGradient>
           </TouchableOpacity>
         </View>
       </SafeAreaView>
     );
   }
 
+  // =========================================================================
+  // 5. LAYAR UTAMA KARYAWAN (TAB ABSEN & TAB RIWAYAT)
+  // =========================================================================
   const inRadius =
     distanceM !== null &&
     distanceM <= store.geofence_radius_m &&
     !coords?.mocked;
 
-  return (
-    <SafeAreaView style={styles.container}>
-      <View style={styles.card}>
-        <Text style={styles.badge}>{store.name}</Text>
-        <Text style={styles.title}>Halo, {user.full_name}</Text>
-        <Text style={styles.subtitle}>{user.job_title || "Karyawan Toko"}</Text>
+  const pulseScale = radarPulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.55],
+  });
+  const pulseOpacity = radarPulse.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.6, 0],
+  });
 
-        <View
-          style={[
-            styles.statusBox,
-            inRadius ? styles.statusValid : styles.statusWarn,
-          ]}
-        >
-          <Text style={styles.statusText}>
-            {coords?.mocked
-              ? "PERINGATAN: Fake GPS / Mock Location Terdeteksi!"
-              : inRadius
-              ? `Dalam Area Toko (${distanceM}m)`
-              : `Di Luar Jangkauan (${distanceM ?? "-"}m / batas ${store.geofence_radius_m}m)`}
-          </Text>
+  return (
+    <SafeAreaView style={styles.screen}>
+      <StatusBar barStyle="light-content" backgroundColor="#070B14" />
+      <ScrollView contentContainerStyle={styles.mainScroll}>
+        {/* Header */}
+        <View style={styles.rowBetween}>
+          <View>
+            <Text style={styles.storeTag}>{store.name}</Text>
+            <Text style={styles.greeting}>Halo, {user.full_name}</Text>
+            <Text style={styles.jobSub}>
+              {user.job_title || "Karyawan"} • Shift 08:00 - 17:00
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={styles.logoutPill}
+            onPress={() => {
+              setUser(null);
+              setStore(null);
+              setPin("");
+              setStep("role");
+            }}
+          >
+            <Text style={styles.logoutText}>Keluar</Text>
+          </TouchableOpacity>
         </View>
 
-        <TouchableOpacity
-          style={[styles.primaryBtn, !inRadius && styles.disabledBtn]}
-          disabled={!inRadius}
-          onPress={openSelfieCamera}
-        >
-          <Text style={styles.primaryBtnText}>Absen Masuk — Ketuk & Selfie</Text>
-        </TouchableOpacity>
+        {tab === "absen" ? (
+          <>
+            {/* Kartu Jam Digital Realtime */}
+            <View style={styles.clockCard}>
+              <Text style={styles.clockLabel}>WAKTU SERVER REALTIME</Text>
+              <Text style={styles.clockValue}>
+                {now.toLocaleTimeString("id-ID", { hour12: false })}
+              </Text>
+              <Text style={styles.clockDate}>
+                {now.toLocaleDateString("id-ID", {
+                  weekday: "long",
+                  day: "numeric",
+                  month: "long",
+                  year: "numeric",
+                })}
+              </Text>
+            </View>
 
+            {/* Kartu Radar Geofencing */}
+            <View
+              style={[
+                styles.radarCard,
+                inRadius ? styles.radarValid : styles.radarWarn,
+              ]}
+            >
+              <View style={styles.radarIconWrap}>
+                <Animated.View
+                  style={[
+                    styles.radarRing,
+                    {
+                      borderColor: inRadius ? "#34D399" : "#FBBF24",
+                      transform: [{ scale: pulseScale }],
+                      opacity: pulseOpacity,
+                    },
+                  ]}
+                />
+                <View
+                  style={[
+                    styles.radarDot,
+                    { backgroundColor: inRadius ? "#34D399" : "#FBBF24" },
+                  ]}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.radarTitle}>
+                  {coords?.mocked
+                    ? "Fake GPS / Mock Location Terdeteksi!"
+                    : inRadius
+                    ? `Lokasi Terverifikasi — Dalam Area Toko (${distanceM}m)`
+                    : `Di Luar Jangkauan (${distanceM ?? "-"}m / batas ${store.geofence_radius_m}m)`}
+                </Text>
+                <Text style={styles.radarSub}>
+                  {coords
+                    ? `Akurasi GPS ±${coords.accuracy}m • Radius Toko ${store.geofence_radius_m}m`
+                    : "Mengambil sinyal GPS perangkat..."}
+                </Text>
+              </View>
+            </View>
+
+            {/* Hero CTA Absen Masuk */}
+            <TouchableOpacity
+              disabled={!inRadius}
+              activeOpacity={0.85}
+              onPress={openSelfieCamera}
+              style={{ opacity: inRadius ? 1 : 0.45 }}
+            >
+              <LinearGradient
+                colors={["#34D399", "#14B8A6", "#22D3EE"]}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={styles.heroBtn}
+              >
+                <Text style={styles.heroBtnText}>
+                  📸 Absen Masuk — Ketuk & Selfie
+                </Text>
+              </LinearGradient>
+            </TouchableOpacity>
+
+            {/* Tombol Sekunder Izin / Sakit */}
+            <TouchableOpacity
+              style={styles.secondaryBtn}
+              onPress={() => setLeaveOpen(true)}
+            >
+              <Text style={styles.secondaryBtnText}>
+                📝 Ajukan Izin / Sakit
+              </Text>
+            </TouchableOpacity>
+          </>
+        ) : (
+          /* TAB RIWAYAT */
+          <View style={{ gap: 12 }}>
+            <View style={styles.summaryRow}>
+              <View style={styles.summaryCard}>
+                <Text style={styles.summaryVal}>
+                  {history.filter((h) => h.status === "hadir").length}
+                </Text>
+                <Text style={styles.summaryLbl}>Hadir</Text>
+              </View>
+              <View style={styles.summaryCard}>
+                <Text style={[styles.summaryVal, { color: "#FBBF24" }]}>
+                  {history.filter((h) => h.status === "terlambat").length}
+                </Text>
+                <Text style={styles.summaryLbl}>Terlambat</Text>
+              </View>
+            </View>
+
+            {history.length === 0 ? (
+              <View style={styles.glassCard}>
+                <Text style={styles.roleCardDesc}>
+                  Belum ada riwayat absensi tercatat.
+                </Text>
+              </View>
+            ) : (
+              history.map((item) => (
+                <View key={item.id} style={styles.historyItem}>
+                  <View>
+                    <Text style={styles.historyDate}>{item.attendance_date}</Text>
+                    <Text style={styles.historySub}>
+                      Masuk{" "}
+                      {new Date(item.clock_in_at).toLocaleTimeString("id-ID", {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      })}{" "}
+                      • Jarak {item.distance_meters}m
+                    </Text>
+                  </View>
+                  <View
+                    style={[
+                      styles.statusBadge,
+                      item.status === "hadir"
+                        ? styles.badgeOk
+                        : styles.badgeWarn,
+                    ]}
+                  >
+                    <Text style={styles.statusBadgeText}>{item.status}</Text>
+                  </View>
+                </View>
+              ))
+            )}
+          </View>
+        )}
+      </ScrollView>
+
+      {/* Bottom Tab Bar */}
+      <View style={styles.tabBar}>
         <TouchableOpacity
-          style={styles.secondaryBtn}
+          style={[styles.tabBtn, tab === "absen" && styles.tabBtnActive]}
+          onPress={() => setTab("absen")}
+        >
+          <Text style={[styles.tabText, tab === "absen" && styles.tabTextActive]}>
+            📍 Absen
+          </Text>
+        </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.tabBtn, tab === "riwayat" && styles.tabBtnActive]}
           onPress={() => {
-            setUser(null);
-            setStore(null);
+            setTab("riwayat");
+            loadHistory(user.id);
           }}
         >
-          <Text style={styles.secondaryBtnText}>Keluar</Text>
+          <Text style={[styles.tabText, tab === "riwayat" && styles.tabTextActive]}>
+            📋 Riwayat
+          </Text>
         </TouchableOpacity>
       </View>
+
+      {/* Modal Pengajuan Izin / Sakit */}
+      <Modal visible={leaveOpen} transparent animationType="slide">
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.pinTitle}>Ajukan Izin / Sakit</Text>
+              <TouchableOpacity onPress={() => setLeaveOpen(false)}>
+                <Text style={styles.backText}>Tutup</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={styles.rowGap}>
+              {(["izin", "sakit"] as const).map((t) => (
+                <TouchableOpacity
+                  key={t}
+                  onPress={() => setLeaveType(t)}
+                  style={[
+                    styles.typeChip,
+                    leaveType === t && styles.typeChipActive,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.typeChipText,
+                      leaveType === t && { color: "#FBBF24" },
+                    ]}
+                  >
+                    {t.toUpperCase()}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+            <TextInput
+              multiline
+              numberOfLines={3}
+              style={[styles.input, { minHeight: 90, textAlignVertical: "top" }]}
+              placeholder="Tuliskan alasan izin atau sakit..."
+              placeholderTextColor="#64748B"
+              value={leaveReason}
+              onChangeText={setLeaveReason}
+            />
+            <TouchableOpacity disabled={loading} onPress={submitLeave}>
+              <LinearGradient
+                colors={["#FBBF24", "#F97316"]}
+                style={styles.heroBtn}
+              >
+                <Text style={styles.heroBtnText}>
+                  {loading ? "Mengirim..." : "Kirim Pengajuan"}
+                </Text>
+              </LinearGradient>
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: {
+  screen: { flex: 1, backgroundColor: "#070B14" },
+  splashContainer: {
     flex: 1,
-    backgroundColor: "#070B14",
-    justifyContent: "center",
-    padding: 20,
+    padding: 24,
+    justifyContent: "space-between",
+    alignItems: "center",
   },
-  card: {
-    backgroundColor: "#152036",
+  spacerTop: { height: 24 },
+  brandCenter: { alignItems: "center", gap: 10 },
+  logoGlow: {
+    position: "absolute",
+    top: -14,
+    width: 112,
+    height: 112,
+    borderRadius: 56,
+    backgroundColor: "rgba(16, 185, 129, 0.25)",
+  },
+  logoBox: {
+    width: 82,
+    height: 82,
+    borderRadius: 26,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.3)",
+  },
+  brandTitle: {
+    color: "#34D399",
+    fontSize: 32,
+    fontWeight: "800",
+    letterSpacing: -0.5,
+  },
+  brandSub: { color: "#CBD5E1", fontSize: 13, fontWeight: "500" },
+  splashStatusCard: {
+    width: "100%",
+    backgroundColor: "rgba(15, 23, 42, 0.86)",
     borderRadius: 20,
-    padding: 20,
+    padding: 16,
+    borderWidth: 1,
+    borderColor: "rgba(148,163,184,0.18)",
+    alignItems: "center",
+    gap: 10,
+  },
+  rowCenter: { flexDirection: "row", alignItems: "center", gap: 8 },
+  splashStatusText: { color: "#6EE7B7", fontSize: 12, fontWeight: "600" },
+  progressTrack: {
+    width: 180,
+    height: 6,
+    backgroundColor: "#1E293B",
+    borderRadius: 3,
+    overflow: "hidden",
+  },
+  progressFill: { height: "100%", backgroundColor: "#34D399", borderRadius: 3 },
+  skipLink: { color: "#94A3B8", fontSize: 11, textDecorationLine: "underline" },
+
+  roleContainer: {
+    flex: 1,
+    padding: 24,
+    justifyContent: "space-between",
+  },
+  brandHeaderSmall: {
+    flexDirection: "row",
+    alignItems: "center",
     gap: 12,
+    marginTop: 12,
+  },
+  logoBoxSmall: {
+    width: 44,
+    height: 44,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  welcomeTitle: { color: "#F8FAFC", fontSize: 22, fontWeight: "800" },
+  welcomeSub: { color: "#94A3B8", fontSize: 12 },
+  roleCards: { gap: 14 },
+  glassCard: {
+    backgroundColor: "rgba(30, 41, 59, 0.78)",
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1,
+    borderColor: "rgba(148,163,184,0.18)",
+  },
+  roleCardRow: { flexDirection: "row", alignItems: "center", gap: 14 },
+  roleIconBox: {
+    width: 48,
+    height: 48,
+    borderRadius: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  roleIconEmoji: { fontSize: 22 },
+  roleCardTitle: { color: "#F8FAFC", fontSize: 16, fontWeight: "700" },
+  roleCardDesc: { color: "#94A3B8", fontSize: 12, marginTop: 2 },
+  footerNote: {
+    textAlign: "center",
+    color: "#64748B",
+    fontSize: 11,
+  },
+
+  pinContainer: { flex: 1, padding: 24, justifyContent: "space-between" },
+  rowBetween: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  backText: { color: "#34D399", fontWeight: "600", fontSize: 13 },
+  deviceBadge: {
+    color: "#22D3EE",
+    fontSize: 11,
+    fontWeight: "600",
+    backgroundColor: "rgba(34,211,238,0.12)",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 99,
+  },
+  pinTitle: { color: "#F8FAFC", fontSize: 20, fontWeight: "800" },
+  pinSub: { color: "#94A3B8", fontSize: 12 },
+  input: {
+    backgroundColor: "#0F172A",
+    color: "#F8FAFC",
+    borderRadius: 14,
+    padding: 14,
     borderWidth: 1,
     borderColor: "#334155",
+    fontSize: 14,
   },
-  badge: {
+  pinDotsRow: {
+    flexDirection: "row",
+    justifyContent: "center",
+    gap: 10,
+  },
+  pinDotBox: {
+    width: 42,
+    height: 48,
+    borderRadius: 12,
+    backgroundColor: "#0F172A",
+    borderWidth: 1,
+    borderColor: "#334155",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  pinDotBoxFilled: { borderColor: "#34D399", backgroundColor: "rgba(52,211,153,0.12)" },
+  pinDotText: { color: "#34D399", fontSize: 18, fontWeight: "800" },
+  keypad: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  keyBtn: {
+    width: "30%",
+    height: 54,
+    borderRadius: 14,
+    backgroundColor: "#152036",
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "#1E293B",
+  },
+  keyText: { color: "#F8FAFC", fontSize: 20, fontWeight: "700" },
+
+  mainScroll: { padding: 20, gap: 16, paddingBottom: 90 },
+  storeTag: {
     color: "#34D399",
     fontSize: 12,
     fontWeight: "700",
     textTransform: "uppercase",
   },
-  title: { color: "#F8FAFC", fontSize: 22, fontWeight: "800" },
-  subtitle: { color: "#94A3B8", fontSize: 13, marginBottom: 6 },
-  input: {
-    backgroundColor: "#0F172A",
-    color: "#F8FAFC",
+  greeting: { color: "#F8FAFC", fontSize: 22, fontWeight: "800" },
+  jobSub: { color: "#94A3B8", fontSize: 12 },
+  logoutPill: {
+    backgroundColor: "#152036",
+    paddingHorizontal: 14,
+    paddingVertical: 8,
     borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#334155",
+  },
+  logoutText: { color: "#CBD5E1", fontSize: 12, fontWeight: "600" },
+
+  clockCard: {
+    backgroundColor: "rgba(30,41,59,0.75)",
+    borderRadius: 22,
+    padding: 20,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "rgba(148,163,184,0.18)",
+  },
+  clockLabel: { color: "#22D3EE", fontSize: 11, fontWeight: "700" },
+  clockValue: {
+    color: "#F8FAFC",
+    fontSize: 40,
+    fontWeight: "800",
+    marginVertical: 4,
+  },
+  clockDate: { color: "#94A3B8", fontSize: 12 },
+
+  radarCard: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 14,
+    borderRadius: 18,
+    padding: 16,
+    borderWidth: 1,
+  },
+  radarValid: {
+    backgroundColor: "rgba(16,185,129,0.12)",
+    borderColor: "rgba(52,211,153,0.45)",
+  },
+  radarWarn: {
+    backgroundColor: "rgba(245,158,11,0.12)",
+    borderColor: "rgba(251,191,36,0.4)",
+  },
+  radarIconWrap: {
+    width: 34,
+    height: 34,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  radarRing: {
+    position: "absolute",
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    borderWidth: 2,
+  },
+  radarDot: { width: 12, height: 12, borderRadius: 6 },
+  radarTitle: { color: "#F8FAFC", fontSize: 13, fontWeight: "700" },
+  radarSub: { color: "#94A3B8", fontSize: 11, marginTop: 2 },
+
+  heroBtn: {
+    borderRadius: 16,
+    paddingVertical: 16,
+    paddingHorizontal: 18,
+    alignItems: "center",
+  },
+  heroBtnText: { color: "#070B14", fontWeight: "800", fontSize: 15 },
+  secondaryBtn: {
+    borderRadius: 16,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    alignItems: "center",
+    backgroundColor: "rgba(30,41,59,0.7)",
+    borderWidth: 1,
+    borderColor: "#334155",
+  },
+  secondaryBtnText: { color: "#E2E8F0", fontWeight: "600", fontSize: 14 },
+
+  summaryRow: { flexDirection: "row", gap: 12 },
+  summaryCard: {
+    flex: 1,
+    backgroundColor: "rgba(30,41,59,0.75)",
+    borderRadius: 16,
+    padding: 14,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "rgba(148,163,184,0.16)",
+  },
+  summaryVal: { color: "#34D399", fontSize: 26, fontWeight: "800" },
+  summaryLbl: { color: "#94A3B8", fontSize: 12 },
+  historyItem: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    backgroundColor: "#152036",
+    borderRadius: 14,
     padding: 14,
     borderWidth: 1,
-    borderColor: "#334155",
+    borderColor: "#1E293B",
   },
-  statusBox: { borderRadius: 12, padding: 14, borderWidth: 1 },
-  statusValid: {
-    backgroundColor: "rgba(16,185,129,0.12)",
+  historyDate: { color: "#F8FAFC", fontWeight: "700", fontSize: 13 },
+  historySub: { color: "#94A3B8", fontSize: 11, marginTop: 2 },
+  statusBadge: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 99 },
+  badgeOk: { backgroundColor: "rgba(52,211,153,0.18)" },
+  badgeWarn: { backgroundColor: "rgba(251,191,36,0.18)" },
+  statusBadgeText: {
+    color: "#F8FAFC",
+    fontSize: 11,
+    fontWeight: "700",
+    textTransform: "capitalize",
+  },
+
+  tabBar: {
+    flexDirection: "row",
+    backgroundColor: "#0B1222",
+    borderTopWidth: 1,
+    borderTopColor: "#1E293B",
+    padding: 10,
+    gap: 10,
+  },
+  tabBtn: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 12,
+    alignItems: "center",
+  },
+  tabBtnActive: { backgroundColor: "rgba(52,211,153,0.16)" },
+  tabText: { color: "#94A3B8", fontWeight: "600", fontSize: 13 },
+  tabTextActive: { color: "#34D399", fontWeight: "700" },
+
+  cameraWrap: { flex: 1, margin: 16, borderRadius: 24, overflow: "hidden" },
+  camera: { flex: 1 },
+  cameraOverlay: {
+    ...StyleSheet.absoluteFillObject,
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingVertical: 24,
+  },
+  cameraHint: {
+    color: "#F8FAFC",
+    backgroundColor: "rgba(7,11,20,0.65)",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 99,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  faceOval: {
+    width: 210,
+    height: 270,
+    borderRadius: 135,
+    borderWidth: 2.5,
     borderColor: "#34D399",
+    borderStyle: "dashed",
   },
-  statusWarn: {
-    backgroundColor: "rgba(245,158,11,0.12)",
-    borderColor: "#FBBF24",
+  cameraLocBadge: {
+    color: "#34D399",
+    backgroundColor: "rgba(7,11,20,0.75)",
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderRadius: 99,
+    fontSize: 12,
+    fontWeight: "700",
   },
-  statusText: { color: "#F8FAFC", fontSize: 13, fontWeight: "600" },
-  primaryBtn: {
-    backgroundColor: "#34D399",
-    borderRadius: 14,
-    padding: 15,
+  cameraControls: {
+    flexDirection: "row",
+    gap: 10,
+    paddingHorizontal: 16,
+    paddingBottom: 20,
     alignItems: "center",
   },
-  disabledBtn: { opacity: 0.4 },
-  primaryBtnText: { color: "#070B14", fontWeight: "800", fontSize: 15 },
-  secondaryBtn: {
-    borderRadius: 14,
-    padding: 13,
-    alignItems: "center",
+
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(7,11,20,0.88)",
+    justifyContent: "flex-end",
+  },
+  modalCard: {
+    backgroundColor: "#152036",
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    padding: 20,
+    gap: 14,
+  },
+  rowGap: { flexDirection: "row", gap: 10 },
+  typeChip: {
+    flex: 1,
+    paddingVertical: 10,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: "#334155",
+    alignItems: "center",
   },
-  secondaryBtnText: { color: "#CBD5E1", fontWeight: "600" },
-  camera: { flex: 1, borderRadius: 20, overflow: "hidden" },
-  cameraControls: { gap: 10, paddingTop: 12 },
+  typeChipActive: {
+    backgroundColor: "rgba(251,191,36,0.16)",
+    borderColor: "#FBBF24",
+  },
+  typeChipText: { color: "#94A3B8", fontWeight: "700", fontSize: 12 },
 });

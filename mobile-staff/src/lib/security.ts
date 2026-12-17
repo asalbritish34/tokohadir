@@ -32,3 +32,32 @@ export async function getStableDeviceId(): Promise<string> {
   }
   return stored;
 }
+
+export function base64ToUint8Array(base64: string): Uint8Array {
+  const chars =
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  const clean = base64.replace(/[^A-Za-z0-9+/=]/g, "");
+  const len = clean.length;
+  let bufferLength = (len * 3) / 4;
+  if (clean[len - 1] === "=") bufferLength--;
+  if (clean[len - 2] === "=") bufferLength--;
+
+  const bytes = new Uint8Array(bufferLength);
+  let p = 0;
+
+  for (let i = 0; i < len; i += 4) {
+    const e1 = chars.indexOf(clean[i]);
+    const e2 = chars.indexOf(clean[i + 1]);
+    const e3 = chars.indexOf(clean[i + 2]);
+    const e4 = chars.indexOf(clean[i + 3]);
+
+    bytes[p++] = (e1 << 2) | (e2 >> 4);
+    if (e3 !== -1 && clean[i + 2] !== "=") {
+      bytes[p++] = ((e2 & 15) << 4) | (e3 >> 2);
+    }
+    if (e4 !== -1 && clean[i + 3] !== "=") {
+      bytes[p++] = ((e3 & 3) << 6) | e4;
+    }
+  }
+  return bytes;
+}
