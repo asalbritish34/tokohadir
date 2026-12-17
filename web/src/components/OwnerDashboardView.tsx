@@ -5,6 +5,7 @@ import {
   Check,
   Clock,
   Crosshair,
+  Download,
   LogOut,
   MapPin,
   Plus,
@@ -12,10 +13,12 @@ import {
   RotateCcw,
   Save,
   Trash2,
+  Upload,
   Users,
   X,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
+import { downloadCsvFile, parseStaffCsv } from "@/lib/csv";
 import type { AttendanceLog, LeaveRequest, Store, UserProfile } from "@/types/database";
 
 interface Props {
@@ -52,6 +55,13 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
   const [newPin, setNewPin] = useState("");
   const [staffError, setStaffError] = useState<string | null>(null);
   const [savingStaff, setSavingStaff] = useState(false);
+
+  // Import Karyawan & Export Absensi Bulanan (CSV)
+  const [exportMonth, setExportMonth] = useState(() =>
+    new Date().toISOString().slice(0, 7)
+  );
+  const [csvMsg, setCsvMsg] = useState<string | null>(null);
+  const [csvBusy, setCsvBusy] = useState(false);
 
   const loadData = useCallback(async () => {
     if (!supabase) return;
@@ -206,6 +216,145 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
     if (!supabase) return;
     await supabase.from("users").update({ is_active: false }).eq("id", staffId);
     loadData();
+  };
+
+  const downloadStaffTemplate = () => {
+    downloadCsvFile(
+      "Template_Karyawan_TokoHadir.csv",
+      ["Nama Lengkap", "Jabatan", "Nomor HP", "PIN 6 Digit"],
+      [
+        ["Andi Wijaya", "Kasir", "08123450001", "123456"],
+        ["Rina Sari", "Pramuniaga", "08123450002", "654321"],
+      ]
+    );
+  };
+
+  const handleImportStaffCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !supabase) return;
+    setCsvBusy(true);
+    setCsvMsg(null);
+    try {
+      const text = await file.text();
+      const { rows, errors } = parseStaffCsv(text);
+      if (errors.length > 0) {
+        setCsvMsg(`Gagal import: ${errors[0]}`);
+        return;
+      }
+      if (rows.length === 0) {
+        setCsvMsg("Tidak ada baris karyawan valid pada file CSV.");
+        return;
+      }
+
+      const payload = rows.map((r) => ({
+        store_id: store.id,
+        full_name: r.full_name,
+        job_title: r.job_title,
+        phone_number: r.phone_number,
+        pin_hash: r.pin_hash,
+        role: "staff",
+        is_active: true,
+      }));
+
+      const { error } = await supabase
+        .from("users")
+        .upsert(payload, { onConflict: "phone_number" });
+      if (error) throw error;
+
+      setCsvMsg(`Berhasil mengimpor ${rows.length} data karyawan ke database.`);
+      loadData();
+    } catch (err) {
+      setCsvMsg(
+        err instanceof Error ? `Gagal import: ${err.message}` : "Gagal import CSV."
+      );
+    } finally {
+      setCsvBusy(false);
+    }
+  };
+
+  const handleExportMonthlyCsv = async () => {
+    if (!supabase || !exportMonth) return;
+    setCsvBusy(true);
+    setCsvMsg(null);
+    try {
+      const [yearStr, monthStr] = exportMonth.split("-");
+      const year = Number(yearStr);
+      const month = Number(monthStr);
+      const lastDay = new Date(year, month, 0).getDate();
+      const startDate = `${exportMonth}-01`;
+      const endDate = `${exportMonth}-${String(lastDay).padStart(2, "0")}`;
+
+      const [{ data: monthLogs, error: logErr }, { data: allUsers }] =
+        await Promise.all([
+          supabase
+            .from("attendance_logs")
+            .select("*")
+            .eq("store_id", store.id)
+            .gte("attendance_date", startDate)
+            .lte("attendance_date", endDate)
+            .order("attendance_date", { ascending: true }),
+          supabase.from("users").select("*").eq("store_id", store.id),
+        ]);
+
+      if (logErr) throw logErr;
+
+      const userMap = new Map(
+        ((allUsers as UserProfile[]) ?? []).map((u) => [u.id, u])
+      );
+
+      const rows = ((monthLogs as AttendanceLog[]) ?? []).map((l) => {
+        const u = userMap.get(l.user_id);
+        return [
+          l.attendance_date,
+          u?.full_name ?? "Karyawan",
+          u?.job_title ?? "-",
+          u?.phone_number ?? "-",
+          new Date(l.clock_in_at).toLocaleTimeString("id-ID", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          }),
+          l.clock_out_at
+            ? new Date(l.clock_out_at).toLocaleTimeString("id-ID", {
+                hour: "2-digit",
+                minute: "2-digit",
+              })
+            : "-",
+          l.distance_meters,
+          l.status,
+          l.selfie_photo_url,
+        ];
+      });
+
+      if (rows.length === 0) {
+        setCsvMsg(`Belum ada data absensi pada bulan ${exportMonth}.`);
+        return;
+      }
+
+      downloadCsvFile(
+        `Laporan_Absensi_${store.name.replace(/\s+/g, "_")}_${exportMonth}.csv`,
+        [
+          "Tanggal",
+          "Nama Karyawan",
+          "Jabatan",
+          "Nomor HP",
+          "Jam Masuk",
+          "Jam Pulang",
+          "Jarak GPS (m)",
+          "Status",
+          "Link Foto Selfie",
+        ],
+        rows
+      );
+      setCsvMsg(`Berhasil mengekspor ${rows.length} baris absensi (${exportMonth}).`);
+    } catch (err) {
+      setCsvMsg(
+        err instanceof Error ? `Gagal export: ${err.message}` : "Gagal export CSV."
+      );
+    } finally {
+      setCsvBusy(false);
+    }
   };
 
   const reviewLeave = async (leaveId: string, decision: "approved" | "rejected") => {
@@ -479,6 +628,65 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
               </div>
             </div>
           </form>
+
+          <div className="glass-card rounded-2xl p-5 space-y-4">
+            <h2 className="font-bold text-white flex items-center gap-2">
+              <Download className="h-4 w-4 text-emerald-400" />
+              Import Karyawan & Export Bulanan
+            </h2>
+
+            <div className="space-y-2">
+              <p className="text-xs text-slate-400">
+                Import massal karyawan dari file CSV (Excel):
+              </p>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={downloadStaffTemplate}
+                  className="flex-1 rounded-xl border border-slate-700 py-2 px-3 text-xs font-semibold text-slate-200 hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Template CSV
+                </button>
+                <label className="flex-1 rounded-xl bg-emerald-500/20 border border-emerald-500/40 py-2 px-3 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30 inline-flex items-center justify-center gap-1.5 cursor-pointer">
+                  <Upload className="h-3.5 w-3.5" />
+                  Import CSV
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    disabled={csvBusy}
+                    onChange={handleImportStaffCsv}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-800 space-y-2">
+              <p className="text-xs text-slate-400">
+                Export laporan absensi 1 bulan (.csv / Excel):
+              </p>
+              <div className="flex gap-2">
+                <input
+                  type="month"
+                  value={exportMonth}
+                  onChange={(e) => setExportMonth(e.target.value)}
+                  className="flex-1 rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+                />
+                <button
+                  type="button"
+                  disabled={csvBusy}
+                  onClick={handleExportMonthlyCsv}
+                  className="rounded-xl bg-cyan-400 hover:bg-cyan-300 px-3.5 py-2 text-xs font-bold text-slate-950 inline-flex items-center gap-1.5"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Export
+                </button>
+              </div>
+            </div>
+
+            {csvMsg && <p className="text-xs text-emerald-300">{csvMsg}</p>}
+          </div>
 
           <div className="glass-card rounded-2xl p-5 space-y-3">
             <h2 className="font-bold text-white flex items-center gap-2">
