@@ -15,23 +15,23 @@ Untuk memasang **TokoHadir** di toko baru, Anda **tidak perlu instal apa-apa di 
 ## BAGIAN 1: Untuk Pemilik Toko (Daftar & Atur Toko — 2 Menit)
 *Lakukan langkah ini **saat Anda sedang berada di dalam toko** agar titik GPS-nya langsung akurat.*
 
-### Langkah 1: Buka Aplikasi Web
+### Langkah 1: Buka Panel Setup Pengembang (Khusus Anda)
 1. Buka Google Chrome di **HP** atau **Laptop/PC** Anda.
-2. Ketik alamat: **`https://tokohadir.vercel.app/`**
+2. Ketik alamat: **`https://tokohadir.vercel.app/admin`** *(halaman ini khusus pengembang; pemilik toko hanya melihat menu login di halaman utama)*.
 
 ### Langkah 2: Daftarkan Toko Baru
-1. Di halaman depan, klik tombol **`Daftarkan Toko Baru (Otomatis)`**.
-2. Isi data toko Anda:
+1. Masukkan **Kode Akses Pengembang** (default: **`TOKO-ADMIN-2026`**).
+2. Isi data toko klien:
    - **Nama Toko:** contoh `Toko Berkah Jaya`
    - **Alamat Toko:** contoh `Jl. Merdeka No. 12`
    - **Koordinat GPS Toko:** klik tulisan hijau **`GPS Saat Ini`** *(izinkan akses lokasi jika browser bertanya)*. Angka Latitude & Longitude akan terisi otomatis!
 3. Isi data Pemilik Toko:
    - **Nama Pemilik Toko**
-   - **Email Pemilik** *(dipakai untuk login nanti)*
+   - **Email Pemilik** *(dipakai pemilik untuk login di `https://tokohadir.vercel.app/`)*
    - **Nomor HP Pemilik** *(harus unik / belum pernah dipakai di toko lain)*
-   - **Kata Sandi Pemilik** *(buat kata sandi yang mudah Anda ingat)*
-4. Klik tombol **`Buat Toko & Masuk Dashboard`**.
-5. Selesai! Anda sekarang sudah masuk ke **Dashboard Pemilik Toko** milik Anda sendiri.
+   - **Kata Sandi Pemilik** *(serahkan email & kata sandi ini ke pemilik toko)*
+4. Klik tombol **`Aktifkan Toko Baru`**.
+5. Setelah aktif, pemilik toko login di **`https://tokohadir.vercel.app/`** $\rightarrow$ **`Masuk sebagai Pemilik Toko`**.
 
 ---
 

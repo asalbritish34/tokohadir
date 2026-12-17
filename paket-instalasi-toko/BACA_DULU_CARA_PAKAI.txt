@@ -1,0 +1,25 @@
+====================================================================
+  TOKOHADIR - PANDUAN CEPAT PEMASANGAN DI TOKO BARU (KHUSUS ADMIN)
+====================================================================
+
+ISI PAKET INI:
+1. Buka_Dashboard_TokoHadir.bat    -> Klik ganda di PC untuk buka Panel Admin
+2. tokohadir-staff.apk             -> Kirim & instal di HP Android karyawan
+3. Template_Karyawan_TokoHadir.csv -> Isi daftar karyawan di Excel lalu import
+4. PANDUAN_INSTAL_TOKO_BARU.md     -> Buku panduan lengkap langkah demi langkah
+
+LANGKAH INSTALASI (CUKUP 3 LANGKAH):
+1. AKTIVASI TOKO BARU (KHUSUS ANDA / PENGEMBANG):
+   - Klik ganda "Buka_Dashboard_TokoHadir.bat" (atau buka https://tokohadir.vercel.app/admin)
+   - Masukkan Kode Akses Pengembang: TOKO-ADMIN-2026
+   - Isi Nama Toko, klik "GPS Saat Ini" (saat berada di toko), lalu buat akun Pemilik.
+
+2. MASUKKAN KARYAWAN (DI DASHBOARD PEMILIK):
+   - Pemilik login di https://tokohadir.vercel.app/ -> "Masuk sebagai Pemilik Toko"
+   - Klik "+ Tambah Karyawan", ATAU isi "Template_Karyawan_TokoHadir.csv" lalu "Import CSV".
+
+3. DI HP ANDROID KARYAWAN:
+   - Kirim "tokohadir-staff.apk" ke HP karyawan via WhatsApp / USB lalu instal.
+   - Buka TokoHadir -> Masuk sebagai Karyawan -> isi Nomor HP & PIN 6 digit.
+   - Karyawan siap absen selfie + GPS! Pemilik pantau dari https://tokohadir.vercel.app/.
+====================================================================
