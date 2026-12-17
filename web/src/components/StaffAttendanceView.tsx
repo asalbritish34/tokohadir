@@ -14,7 +14,7 @@ import {
 import { supabase } from "@/lib/supabase";
 import { getThemePreset } from "@/lib/themes";
 import { calculateHaversineMeters, getOrCreateDeviceId } from "@/lib/geofence";
-import type { Store, UserProfile } from "@/types/database";
+import type { AttendanceLog, Store, UserProfile } from "@/types/database";
 
 interface Props {
   user: UserProfile;
@@ -37,6 +37,31 @@ export default function StaffAttendanceView({ user, store, onLogout }: Props) {
   );
   const [leaveType, setLeaveType] = useState<"izin" | "sakit">("izin");
   const [leaveReason, setLeaveReason] = useState("");
+  const [todayLog, setTodayLog] = useState<AttendanceLog | null>(null);
+
+  const loadTodayLog = async () => {
+    if (!supabase) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const { data } = await supabase
+      .from("attendance_logs")
+      .select("*")
+      .eq("user_id", user.id)
+      .eq("attendance_date", today)
+      .maybeSingle();
+    setTodayLog((data as AttendanceLog) ?? null);
+  };
+
+  const notifyOwner = (message: string) => {
+    fetch("/api/notify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ storeId: store.id, message }),
+    }).catch(() => {});
+  };
+
+  useEffect(() => {
+    loadTodayLog();
+  }, [user.id]);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -168,6 +193,10 @@ export default function StaffAttendanceView({ user, store, onLogout }: Props) {
           type: "ok",
           text: `Absen berhasil tercatat! Jarak ${rpcRes.distance_meters}m (${rpcRes.status}).`,
         });
+        loadTodayLog();
+        notifyOwner(
+          `📸 <b>Absen Masuk (${store.name})</b>\nNama: ${user.full_name}\nStatus: <b>${rpcRes.status}</b>\nJarak: ${rpcRes.distance_meters}m`
+        );
       }
       stopCamera();
     } catch (err) {
@@ -197,12 +226,52 @@ export default function StaffAttendanceView({ user, store, onLogout }: Props) {
       });
       if (error) throw error;
       setFeedback({ type: "ok", text: "Pengajuan izin/sakit berhasil dikirim ke pemilik toko." });
+      notifyOwner(
+        `📝 <b>Pengajuan ${leaveType.toUpperCase()} (${store.name})</b>\nNama: ${user.full_name}\nAlasan: ${leaveReason.trim()}`
+      );
       setLeaveReason("");
       setLeaveOpen(false);
     } catch (err) {
       setFeedback({
         type: "err",
         text: err instanceof Error ? err.message : "Gagal mengirim pengajuan izin.",
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleClockOut = async () => {
+    if (!coords || !supabase) return;
+    setSubmitting(true);
+    setFeedback(null);
+    try {
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc("submit_clock_out", {
+        p_user_id: user.id,
+        p_lat: coords.lat,
+        p_lng: coords.lng,
+        p_accuracy: coords.accuracy,
+        p_device_id: getOrCreateDeviceId(),
+      });
+      if (rpcErr) throw rpcErr;
+      if (!rpcRes?.ok) {
+        setFeedback({ type: "err", text: rpcRes?.error || "Absen pulang ditolak." });
+      } else {
+        const jam = Math.floor((rpcRes.worked_minutes ?? 0) / 60);
+        const mnt = (rpcRes.worked_minutes ?? 0) % 60;
+        setFeedback({
+          type: "ok",
+          text: `Absen pulang tercatat! Total kerja: ${jam}j ${mnt}m (Lembur: ${rpcRes.overtime_minutes ?? 0}m).`,
+        });
+        loadTodayLog();
+        notifyOwner(
+          `🏠 <b>Absen Pulang (${store.name})</b>\nNama: ${user.full_name}\nTotal Kerja: ${jam}j ${mnt}m\nLembur: ${rpcRes.overtime_minutes ?? 0} menit`
+        );
+      }
+    } catch (err) {
+      setFeedback({
+        type: "err",
+        text: err instanceof Error ? err.message : "Gagal absen pulang.",
       });
     } finally {
       setSubmitting(false);
@@ -294,14 +363,30 @@ export default function StaffAttendanceView({ user, store, onLogout }: Props) {
       )}
 
       <div className="space-y-3">
-        <button
-          disabled={!inRadius || !supabase || submitting}
-          onClick={openCamera}
-          className="w-full rounded-2xl py-4 px-5 font-bold text-slate-950 bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 shadow-lg shadow-emerald-500/20"
-        >
-          <Camera className="h-5 w-5" />
-          <span>Absen Masuk — Ketuk & Selfie</span>
-        </button>
+        {!todayLog ? (
+          <button
+            disabled={!inRadius || !supabase || submitting}
+            onClick={openCamera}
+            className="w-full rounded-2xl py-4 px-5 font-bold text-slate-950 bg-gradient-to-r from-emerald-400 via-teal-400 to-cyan-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 shadow-lg shadow-emerald-500/20"
+          >
+            <Camera className="h-5 w-5" />
+            <span>Absen Masuk — Ketuk & Selfie</span>
+          </button>
+        ) : !todayLog.clock_out_at ? (
+          <button
+            disabled={!inRadius || !supabase || submitting}
+            onClick={handleClockOut}
+            className="w-full rounded-2xl py-4 px-5 font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-orange-400 disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-2.5 shadow-lg shadow-amber-500/20"
+          >
+            <LogOut className="h-5 w-5" />
+            <span>Absen Pulang (Clock-Out)</span>
+          </button>
+        ) : (
+          <div className="glass-card rounded-2xl p-4 text-center text-xs text-emerald-300 font-semibold">
+            ✓ Absensi Hari Ini Selesai ({Math.floor((todayLog.worked_minutes ?? 0) / 60)}j{" "}
+            {(todayLog.worked_minutes ?? 0) % 60}m kerja)
+          </div>
+        )}
 
         <button
           onClick={() => setLeaveOpen(true)}

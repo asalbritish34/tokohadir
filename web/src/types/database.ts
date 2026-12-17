@@ -8,7 +8,18 @@ export interface Store {
   longitude: number;
   geofence_radius_m: number;
   theme_preset?: string;
+  telegram_bot_token?: string | null;
+  telegram_chat_id?: string | null;
   is_active: boolean;
+}
+
+export interface Shift {
+  id: string;
+  store_id: string;
+  name: string;
+  start_time: string;
+  end_time: string;
+  late_tolerance_min: number;
 }
 
 export interface UserProfile {
@@ -21,6 +32,8 @@ export interface UserProfile {
   phone_number: string;
   email: string | null;
   bound_device_id: string | null;
+  daily_rate?: number;
+  late_penalty?: number;
   is_active: boolean;
 }
 
@@ -34,6 +47,8 @@ export interface AttendanceLog {
   clock_in_lat: number;
   clock_in_lng: number;
   distance_meters: number;
+  worked_minutes?: number;
+  overtime_minutes?: number;
   selfie_photo_url: string;
   status: "hadir" | "terlambat";
 }

@@ -20,7 +20,13 @@ import {
 import { supabase } from "@/lib/supabase";
 import { getThemePreset, STORE_THEMES, type ThemePresetId } from "@/lib/themes";
 import { downloadCsvFile, parseStaffCsv } from "@/lib/csv";
-import type { AttendanceLog, LeaveRequest, Store, UserProfile } from "@/types/database";
+import type {
+  AttendanceLog,
+  LeaveRequest,
+  Shift,
+  Store,
+  UserProfile,
+} from "@/types/database";
 
 interface Props {
   owner: UserProfile;
@@ -30,6 +36,7 @@ interface Props {
 
 export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
   const [staffList, setStaffList] = useState<UserProfile[]>([]);
+  const [shifts, setShifts] = useState<Shift[]>([]);
   const [logs, setLogs] = useState<AttendanceLog[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [radius, setRadius] = useState<number>(store.geofence_radius_m);
@@ -57,8 +64,22 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
   const [newJob, setNewJob] = useState("");
   const [newPhone, setNewPhone] = useState("");
   const [newPin, setNewPin] = useState("");
+  const [newShiftId, setNewShiftId] = useState("");
+  const [newDailyRate, setNewDailyRate] = useState("100000");
+  const [newLatePenalty, setNewLatePenalty] = useState("15000");
   const [staffError, setStaffError] = useState<string | null>(null);
   const [savingStaff, setSavingStaff] = useState(false);
+
+  // Kelola Shift (Poin 2)
+  const [shiftName, setShiftName] = useState("");
+  const [shiftStart, setShiftStart] = useState("08:00");
+  const [shiftEnd, setShiftEnd] = useState("17:00");
+  const [shiftTol, setShiftTol] = useState("15");
+
+  // Notifikasi Telegram (Poin 4)
+  const [tgToken, setTgToken] = useState(store.telegram_bot_token ?? "");
+  const [tgChatId, setTgChatId] = useState(store.telegram_chat_id ?? "");
+  const [tgMsg, setTgMsg] = useState<string | null>(null);
 
   // Import Karyawan & Export Absensi Bulanan (CSV)
   const [exportMonth, setExportMonth] = useState(() =>
@@ -71,7 +92,7 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
     if (!supabase) return;
     const today = new Date().toISOString().slice(0, 10);
 
-    const [{ data: usersData }, { data: logsData }, { data: leavesData }] =
+    const [{ data: usersData }, { data: logsData }, { data: leavesData }, { data: shiftsData }] =
       await Promise.all([
         supabase
           .from("users")
@@ -91,11 +112,20 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
           .eq("store_id", store.id)
           .order("created_at", { ascending: false })
           .limit(20),
+        supabase
+          .from("shifts")
+          .select("*")
+          .eq("store_id", store.id)
+          .order("start_time", { ascending: true }),
       ]);
 
     if (usersData) setStaffList(usersData as UserProfile[]);
     if (logsData) setLogs(logsData as AttendanceLog[]);
     if (leavesData) setLeaves(leavesData as LeaveRequest[]);
+    if (shiftsData) {
+      setShifts(shiftsData as Shift[]);
+      if (!newShiftId && shiftsData[0]) setNewShiftId(shiftsData[0].id);
+    }
   }, [store.id]);
 
   useEffect(() => {
@@ -199,10 +229,13 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
     setStaffError(null);
     const { error } = await supabase.from("users").insert({
       store_id: store.id,
+      shift_id: newShiftId || null,
       full_name: newName.trim(),
       job_title: newJob.trim() || "Staf Toko",
       phone_number: newPhone.trim(),
       pin_hash: newPin.trim(),
+      daily_rate: Number(newDailyRate) || 0,
+      late_penalty: Number(newLatePenalty) || 0,
       role: "staff",
       is_active: true,
     });
@@ -368,6 +401,134 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
     } finally {
       setCsvBusy(false);
     }
+  };
+
+  const handleExportPayrollCsv = async () => {
+    if (!supabase || !exportMonth) return;
+    setCsvBusy(true);
+    setCsvMsg(null);
+    try {
+      const [yearStr, monthStr] = exportMonth.split("-");
+      const lastDay = new Date(Number(yearStr), Number(monthStr), 0).getDate();
+      const startDate = `${exportMonth}-01`;
+      const endDate = `${exportMonth}-${String(lastDay).padStart(2, "0")}`;
+
+      const { data: monthLogs, error } = await supabase
+        .from("attendance_logs")
+        .select("*")
+        .eq("store_id", store.id)
+        .gte("attendance_date", startDate)
+        .lte("attendance_date", endDate);
+
+      if (error) throw error;
+
+      const rows = staffList.map((u) => {
+        const uLogs = ((monthLogs as AttendanceLog[]) ?? []).filter(
+          (l) => l.user_id === u.id
+        );
+        const totalHadir = uLogs.length;
+        const totalTelat = uLogs.filter((l) => l.status === "terlambat").length;
+        const totalWorkedMin = uLogs.reduce(
+          (acc, l) => acc + (l.worked_minutes ?? 0),
+          0
+        );
+        const totalOvertimeMin = uLogs.reduce(
+          (acc, l) => acc + (l.overtime_minutes ?? 0),
+          0
+        );
+        const dailyRate = u.daily_rate ?? 0;
+        const latePenalty = u.late_penalty ?? 0;
+        const grossPay = totalHadir * dailyRate;
+        const totalPenalty = totalTelat * latePenalty;
+        const netPay = Math.max(0, grossPay - totalPenalty);
+
+        return [
+          u.full_name,
+          u.job_title ?? "-",
+          totalHadir,
+          totalTelat,
+          (totalWorkedMin / 60).toFixed(1),
+          totalOvertimeMin,
+          dailyRate,
+          totalPenalty,
+          netPay,
+        ];
+      });
+
+      downloadCsvFile(
+        `Rekap_Gaji_${store.name.replace(/\s+/g, "_")}_${exportMonth}.csv`,
+        [
+          "Nama Karyawan",
+          "Jabatan",
+          "Total Hadir (Hari)",
+          "Total Terlambat",
+          "Total Jam Kerja",
+          "Total Lembur (Menit)",
+          "Gaji Harian (Rp)",
+          "Potongan Telat (Rp)",
+          "Estimasi Gaji Bersih (Rp)",
+        ],
+        rows
+      );
+      setCsvMsg(`Berhasil mengekspor Rekap Gaji (${exportMonth}).`);
+    } catch (err) {
+      setCsvMsg(err instanceof Error ? err.message : "Gagal export rekap gaji.");
+    } finally {
+      setCsvBusy(false);
+    }
+  };
+
+  const handleAddShift = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase || !shiftName.trim()) return;
+    await supabase.from("shifts").insert({
+      store_id: store.id,
+      name: shiftName.trim(),
+      start_time: `${shiftStart}:00`,
+      end_time: `${shiftEnd}:00`,
+      late_tolerance_min: Number(shiftTol) || 15,
+    });
+    setShiftName("");
+    loadData();
+  };
+
+  const deleteShift = async (shiftId: string) => {
+    if (!supabase) return;
+    await supabase.from("shifts").delete().eq("id", shiftId);
+    loadData();
+  };
+
+  const saveTelegramSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    const { error } = await supabase
+      .from("stores")
+      .update({
+        telegram_bot_token: tgToken.trim() || null,
+        telegram_chat_id: tgChatId.trim() || null,
+      })
+      .eq("id", store.id);
+    setTgMsg(
+      error ? `Gagal: ${error.message}` : "Pengaturan Telegram berhasil disimpan."
+    );
+  };
+
+  const testTelegramNotify = async () => {
+    setTgMsg("Mengirim pesan tes...");
+    const res = await fetch("/api/notify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        storeId: store.id,
+        message: `✅ <b>Tes Notifikasi TokoHadir</b>\nToko: ${storeName}\nKoneksi notifikasi Telegram aktif!`,
+      }),
+    });
+    const data = await res.json();
+    setTgMsg(
+      data.ok && !data.skipped
+        ? "Pesan tes berhasil terkirim ke Telegram!"
+        : "Simpan Bot Token & Chat ID terlebih dahulu atau cek token."
+    );
   };
 
   const reviewLeave = async (leaveId: string, decision: "approved" | "rejected") => {
@@ -725,16 +886,123 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
                   type="button"
                   disabled={csvBusy}
                   onClick={handleExportMonthlyCsv}
-                  className="rounded-xl bg-cyan-400 hover:bg-cyan-300 px-3.5 py-2 text-xs font-bold text-slate-950 inline-flex items-center gap-1.5"
+                  className="rounded-xl bg-cyan-400 hover:bg-cyan-300 px-3 py-2 text-xs font-bold text-slate-950 inline-flex items-center gap-1"
                 >
                   <Download className="h-3.5 w-3.5" />
-                  Export
+                  Absensi
+                </button>
+                <button
+                  type="button"
+                  disabled={csvBusy}
+                  onClick={handleExportPayrollCsv}
+                  className="rounded-xl bg-emerald-400 hover:bg-emerald-300 px-3 py-2 text-xs font-bold text-slate-950 inline-flex items-center gap-1"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Gaji
                 </button>
               </div>
             </div>
 
             {csvMsg && <p className="text-xs text-emerald-300">{csvMsg}</p>}
           </div>
+
+          <div className="glass-card rounded-2xl p-5 space-y-3">
+            <h2 className="font-bold text-white flex items-center gap-2">
+              <Clock className="h-4 w-4 text-cyan-400" />
+              Kelola Shift ({shifts.length})
+            </h2>
+            <div className="space-y-1.5">
+              {shifts.map((sh) => (
+                <div
+                  key={sh.id}
+                  className="flex items-center justify-between rounded-xl bg-slate-900/60 border border-slate-800 px-3 py-2 text-xs"
+                >
+                  <div>
+                    <span className="font-semibold text-white">{sh.name}</span>
+                    <span className="text-slate-400 ml-2">
+                      {sh.start_time.slice(0, 5)}–{sh.end_time.slice(0, 5)} (telat {sh.late_tolerance_min}m)
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => deleteShift(sh.id)}
+                    className="text-slate-500 hover:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+            <form onSubmit={handleAddShift} className="space-y-2 pt-2 border-t border-slate-800">
+              <input
+                value={shiftName}
+                onChange={(e) => setShiftName(e.target.value)}
+                placeholder="Nama Shift (cth: Shift Siang)"
+                className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+              <div className="grid grid-cols-3 gap-1.5">
+                <input
+                  type="time"
+                  value={shiftStart}
+                  onChange={(e) => setShiftStart(e.target.value)}
+                  className="rounded-xl bg-slate-900/80 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="time"
+                  value={shiftEnd}
+                  onChange={(e) => setShiftEnd(e.target.value)}
+                  className="rounded-xl bg-slate-900/80 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                />
+                <input
+                  type="number"
+                  value={shiftTol}
+                  onChange={(e) => setShiftTol(e.target.value)}
+                  placeholder="Tol (m)"
+                  className="rounded-xl bg-slate-900/80 border border-slate-700 px-2 py-1.5 text-xs text-white"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full rounded-xl py-2 text-xs font-bold bg-slate-800 hover:bg-slate-700 text-emerald-300"
+              >
+                + Tambah Shift
+              </button>
+            </form>
+          </div>
+
+          <form onSubmit={saveTelegramSettings} className="glass-card rounded-2xl p-5 space-y-2.5">
+            <h2 className="font-bold text-white text-sm">
+              Notifikasi Telegram Pemilik
+            </h2>
+            <input
+              value={tgToken}
+              onChange={(e) => setTgToken(e.target.value)}
+              placeholder="Telegram Bot Token"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+            />
+            <input
+              value={tgChatId}
+              onChange={(e) => setTgChatId(e.target.value)}
+              placeholder="Telegram Chat ID Pemilik"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+            />
+            <div className="flex gap-2">
+              <button
+                type="submit"
+                className="flex-1 rounded-xl py-2 text-xs font-bold bg-cyan-400 text-slate-950"
+              >
+                Simpan
+              </button>
+              <button
+                type="button"
+                onClick={testTelegramNotify}
+                className="flex-1 rounded-xl py-2 text-xs font-semibold border border-slate-700 text-slate-200"
+              >
+                Test Kirim
+              </button>
+            </div>
+            {tgMsg && <p className="text-xs text-emerald-300">{tgMsg}</p>}
+          </form>
 
           <div className="glass-card rounded-2xl p-5 space-y-3">
             <h2 className="font-bold text-white flex items-center gap-2">
@@ -830,6 +1098,34 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
               placeholder="PIN 6 Digit (cth: 123456)"
               className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
             />
+            <select
+              value={newShiftId}
+              onChange={(e) => setNewShiftId(e.target.value)}
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            >
+              <option value="">Pilih Shift Kerja</option>
+              {shifts.map((sh) => (
+                <option key={sh.id} value={sh.id}>
+                  {sh.name} ({sh.start_time.slice(0, 5)}–{sh.end_time.slice(0, 5)})
+                </option>
+              ))}
+            </select>
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="number"
+                value={newDailyRate}
+                onChange={(e) => setNewDailyRate(e.target.value)}
+                placeholder="Gaji Harian (Rp)"
+                className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+              <input
+                type="number"
+                value={newLatePenalty}
+                onChange={(e) => setNewLatePenalty(e.target.value)}
+                placeholder="Potongan Telat (Rp)"
+                className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+            </div>
             {staffError && <p className="text-xs text-rose-300">{staffError}</p>}
             <button
               type="submit"
