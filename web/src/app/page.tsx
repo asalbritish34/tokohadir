@@ -82,13 +82,21 @@ export default function HomePage() {
     }
   };
 
+  const handleLogout = () => {
+    setSession(null);
+    setRoleGate(null);
+    setPhoneOrEmail("");
+    setSecret("");
+    setError(null);
+  };
+
   if (session) {
     if (session.user.role === "owner") {
       return (
         <OwnerDashboardView
           owner={session.user}
           store={session.store}
-          onLogout={() => setSession(null)}
+          onLogout={handleLogout}
         />
       );
     }
@@ -96,7 +104,7 @@ export default function HomePage() {
       <StaffAttendanceView
         user={session.user}
         store={session.store}
-        onLogout={() => setSession(null)}
+        onLogout={handleLogout}
       />
     );
   }

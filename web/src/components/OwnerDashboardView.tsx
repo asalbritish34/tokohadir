@@ -544,9 +544,18 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
     loadData();
   };
 
+  const todayStr = new Date().toISOString().slice(0, 10);
   const presentIds = new Set(logs.map((l) => l.user_id));
   const approvedLeaveIds = new Set(
-    leaves.filter((l) => l.status === "approved").map((l) => l.user_id)
+    leaves
+      .filter(
+        (l) =>
+          l.status === "approved" &&
+          l.start_date <= todayStr &&
+          l.end_date >= todayStr &&
+          !presentIds.has(l.user_id)
+      )
+      .map((l) => l.user_id)
   );
   const pendingLeaves = leaves.filter((l) => l.status === "pending");
 
@@ -1111,20 +1120,30 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
               ))}
             </select>
             <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
-                value={newDailyRate}
-                onChange={(e) => setNewDailyRate(e.target.value)}
-                placeholder="Gaji Harian (Rp)"
-                className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
-              />
-              <input
-                type="number"
-                value={newLatePenalty}
-                onChange={(e) => setNewLatePenalty(e.target.value)}
-                placeholder="Potongan Telat (Rp)"
-                className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
-              />
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">
+                  Gaji Harian (Rp)
+                </label>
+                <input
+                  type="number"
+                  value={newDailyRate}
+                  onChange={(e) => setNewDailyRate(e.target.value)}
+                  placeholder="100000"
+                  className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] text-slate-400">
+                  Potongan Telat (Rp)
+                </label>
+                <input
+                  type="number"
+                  value={newLatePenalty}
+                  onChange={(e) => setNewLatePenalty(e.target.value)}
+                  placeholder="15000"
+                  className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+                />
+              </div>
             </div>
             {staffError && <p className="text-xs text-rose-300">{staffError}</p>}
             <button
