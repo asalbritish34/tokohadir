@@ -1,14 +1,23 @@
 "use client";
 
 import React, { useState } from "react";
-import { AlertTriangle, Building2, Lock, ShieldCheck, Smartphone, UserCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  Building2,
+  Crosshair,
+  Lock,
+  ShieldCheck,
+  Smartphone,
+  Store as StoreIcon,
+  UserCheck,
+} from "lucide-react";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import StaffAttendanceView from "@/components/StaffAttendanceView";
 import OwnerDashboardView from "@/components/OwnerDashboardView";
 import type { Store, UserProfile, UserRole } from "@/types/database";
 
 export default function HomePage() {
-  const [roleGate, setRoleGate] = useState<UserRole | null>(null);
+  const [roleGate, setRoleGate] = useState<UserRole | "register" | null>(null);
   const [phoneOrEmail, setPhoneOrEmail] = useState("");
   const [secret, setSecret] = useState("");
   const [loading, setLoading] = useState(false);
@@ -17,9 +26,97 @@ export default function HomePage() {
     null
   );
 
+  // Form Daftar Toko Baru (Multi-Toko)
+  const [regStoreName, setRegStoreName] = useState("");
+  const [regAddress, setRegAddress] = useState("");
+  const [regLat, setRegLat] = useState("-6.20876340");
+  const [regLng, setRegLng] = useState("106.84559900");
+  const [regOwnerName, setRegOwnerName] = useState("");
+  const [regOwnerEmail, setRegOwnerEmail] = useState("");
+  const [regOwnerPhone, setRegOwnerPhone] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+
+  const fillCurrentGps = () => {
+    if (!("geolocation" in navigator)) {
+      setError("Browser tidak mendukung GPS.");
+      return;
+    }
+    setError(null);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setRegLat(pos.coords.latitude.toFixed(8));
+        setRegLng(pos.coords.longitude.toFixed(8));
+      },
+      (err) => {
+        setError(`Gagal mengambil GPS: ${err.message || "Aktifkan izin lokasi."}`);
+      },
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  };
+
+  const handleRegisterStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    const latNum = Number(regLat);
+    const lngNum = Number(regLng);
+    if (Number.isNaN(latNum) || Number.isNaN(lngNum)) {
+      setError("Latitude / Longitude harus berupa angka yang valid.");
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const { data: newStore, error: storeErr } = await supabase
+        .from("stores")
+        .insert({
+          name: regStoreName.trim(),
+          address: regAddress.trim() || null,
+          latitude: latNum,
+          longitude: lngNum,
+          geofence_radius_m: 30,
+          is_active: true,
+        })
+        .select("*")
+        .single();
+
+      if (storeErr || !newStore) throw storeErr ?? new Error("Gagal membuat toko.");
+
+      await supabase.from("shifts").insert({
+        store_id: newStore.id,
+        name: "Shift Pagi",
+        start_time: "08:00:00",
+        end_time: "17:00:00",
+        late_tolerance_min: 15,
+      });
+
+      const { data: newOwner, error: ownerErr } = await supabase
+        .from("users")
+        .insert({
+          store_id: newStore.id,
+          full_name: regOwnerName.trim(),
+          role: "owner",
+          job_title: "Pemilik Toko",
+          phone_number: regOwnerPhone.trim(),
+          email: regOwnerEmail.trim(),
+          password_hash: regPassword,
+          is_active: true,
+        })
+        .select("*")
+        .single();
+
+      if (ownerErr || !newOwner) throw ownerErr ?? new Error("Gagal membuat akun pemilik.");
+
+      setSession({ user: newOwner as UserProfile, store: newStore as Store });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Gagal mendaftarkan toko.");
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!supabase || !roleGate) return;
+    if (!supabase || (roleGate !== "staff" && roleGate !== "owner")) return;
     setLoading(true);
     setError(null);
 
@@ -33,10 +130,14 @@ export default function HomePage() {
       const { data: userRows, error: userErr } =
         roleGate === "staff"
           ? await query.eq("phone_number", phoneOrEmail.trim()).limit(1)
-          : await query.or(`email.eq.${phoneOrEmail.trim()},phone_number.eq.${phoneOrEmail.trim()}`).limit(1);
+          : await query
+              .or(`email.eq.${phoneOrEmail.trim()},phone_number.eq.${phoneOrEmail.trim()}`)
+              .limit(1);
 
       if (userErr) throw userErr;
-      const matchedUser = userRows?.[0] as (UserProfile & { pin_hash?: string; password_hash?: string }) | undefined;
+      const matchedUser = userRows?.[0] as
+        | (UserProfile & { pin_hash?: string; password_hash?: string })
+        | undefined;
 
       if (!matchedUser) {
         throw new Error("Akun tidak ditemukan untuk peran yang dipilih.");
@@ -45,7 +146,11 @@ export default function HomePage() {
       if (roleGate === "staff" && matchedUser.pin_hash && matchedUser.pin_hash !== secret) {
         throw new Error("PIN 6-digit tidak sesuai.");
       }
-      if (roleGate === "owner" && matchedUser.password_hash && matchedUser.password_hash !== secret) {
+      if (
+        roleGate === "owner" &&
+        matchedUser.password_hash &&
+        matchedUser.password_hash !== secret
+      ) {
         throw new Error("Kata sandi tidak sesuai.");
       }
 
@@ -146,7 +251,134 @@ export default function HomePage() {
                 </p>
               </div>
             </button>
+
+            <button
+              onClick={() => setRoleGate("register")}
+              className="glass-card rounded-2xl p-4 text-left hover:border-cyan-400/50 transition flex items-center gap-4"
+            >
+              <div className="h-11 w-11 rounded-xl bg-cyan-500/15 text-cyan-400 flex items-center justify-center">
+                <StoreIcon className="h-5 w-5" />
+              </div>
+              <div>
+                <p className="font-bold text-cyan-300 text-sm">
+                  Daftarkan Toko Baru (Otomatis)
+                </p>
+                <p className="text-xs text-slate-400">
+                  Buat akun & ruang toko baru dalam 1 menit tanpa instal server
+                </p>
+              </div>
+            </button>
           </div>
+        ) : roleGate === "register" ? (
+          <form
+            onSubmit={handleRegisterStore}
+            className="glass-card rounded-2xl p-6 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-white flex items-center gap-2">
+                <StoreIcon className="h-4 w-4 text-cyan-400" />
+                Daftar Toko Baru
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setRoleGate(null);
+                  setError(null);
+                }}
+                className="text-xs text-slate-400 hover:text-white"
+              >
+                Kembali
+              </button>
+            </div>
+
+            <input
+              required
+              value={regStoreName}
+              onChange={(e) => setRegStoreName(e.target.value)}
+              placeholder="Nama Toko (cth: Toko Berkah Jaya)"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+            <input
+              value={regAddress}
+              onChange={(e) => setRegAddress(e.target.value)}
+              placeholder="Alamat Toko"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs text-slate-300">Koordinat GPS Toko</span>
+                <button
+                  type="button"
+                  onClick={fillCurrentGps}
+                  className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 font-semibold"
+                >
+                  <Crosshair className="h-3.5 w-3.5" /> GPS Saat Ini
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  required
+                  value={regLat}
+                  onChange={(e) => setRegLat(e.target.value)}
+                  placeholder="Latitude"
+                  className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+                />
+                <input
+                  required
+                  value={regLng}
+                  onChange={(e) => setRegLng(e.target.value)}
+                  placeholder="Longitude"
+                  className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+                />
+              </div>
+            </div>
+
+            <input
+              required
+              value={regOwnerName}
+              onChange={(e) => setRegOwnerName(e.target.value)}
+              placeholder="Nama Pemilik Toko"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+            <input
+              required
+              type="email"
+              value={regOwnerEmail}
+              onChange={(e) => setRegOwnerEmail(e.target.value)}
+              placeholder="Email Pemilik (untuk login)"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+            <input
+              required
+              value={regOwnerPhone}
+              onChange={(e) => setRegOwnerPhone(e.target.value)}
+              placeholder="Nomor HP Pemilik"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+            <input
+              required
+              type="password"
+              value={regPassword}
+              onChange={(e) => setRegPassword(e.target.value)}
+              placeholder="Buat Kata Sandi Pemilik"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+
+            {error && (
+              <p className="text-xs text-rose-300 bg-rose-500/15 border border-rose-500/30 rounded-lg p-2.5">
+                {error}
+              </p>
+            )}
+
+            <button
+              disabled={loading || !isSupabaseConfigured}
+              type="submit"
+              className="w-full rounded-xl py-3 font-bold text-slate-950 bg-gradient-to-r from-cyan-400 to-emerald-400 disabled:opacity-40"
+            >
+              {loading ? "Membuat Toko..." : "Buat Toko & Masuk Dashboard"}
+            </button>
+          </form>
         ) : (
           <form onSubmit={handleLogin} className="glass-card rounded-2xl p-6 space-y-4">
             <div className="flex items-center justify-between">
