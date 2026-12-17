@@ -25,6 +25,11 @@ import {
   calculateHaversineMeters,
   getStableDeviceId,
 } from "./src/lib/security";
+import {
+  enqueueOfflineItem,
+  readOfflineQueue,
+  writeOfflineQueue,
+} from "./src/lib/offlineQueue";
 
 type AuthStep = "splash" | "role" | "pin";
 type MainTab = "absen" | "riwayat";
@@ -60,6 +65,9 @@ interface AttendanceLog {
   id: string;
   attendance_date: string;
   clock_in_at: string;
+  clock_out_at?: string | null;
+  worked_minutes?: number;
+  overtime_minutes?: number;
   distance_meters: number;
   status: "hadir" | "terlambat";
 }
@@ -97,6 +105,8 @@ export default function App() {
   const [user, setUser] = useState<StaffUser | null>(null);
   const [store, setStore] = useState<Store | null>(null);
   const [history, setHistory] = useState<AttendanceLog[]>([]);
+  const [todayLog, setTodayLog] = useState<AttendanceLog | null>(null);
+  const [pendingCount, setPendingCount] = useState(0);
 
   const [now, setNow] = useState(new Date());
   const [coords, setCoords] = useState<{
@@ -157,15 +167,94 @@ export default function App() {
     };
   }, [radarPulse]);
 
+  const notifyOwner = (storeId: string, message: string) => {
+    fetch("https://tokohadir.vercel.app/api/notify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ storeId, message }),
+    }).catch(() => {});
+  };
+
   const loadHistory = useCallback(async (userId: string) => {
     const { data } = await supabase
       .from("attendance_logs")
-      .select("id, attendance_date, clock_in_at, distance_meters, status")
+      .select(
+        "id, attendance_date, clock_in_at, clock_out_at, worked_minutes, overtime_minutes, distance_meters, status"
+      )
       .eq("user_id", userId)
       .order("attendance_date", { ascending: false })
       .limit(30);
-    if (data) setHistory(data as AttendanceLog[]);
+    if (data) {
+      const list = data as AttendanceLog[];
+      setHistory(list);
+      const todayStr = new Date().toISOString().slice(0, 10);
+      setTodayLog(list.find((l) => l.attendance_date === todayStr) ?? null);
+    }
   }, []);
+
+  const syncOfflineQueue = useCallback(async () => {
+    const queue = await readOfflineQueue();
+    setPendingCount(queue.length);
+    if (queue.length === 0) return;
+
+    const remaining = [];
+    let synced = 0;
+    for (const item of queue) {
+      try {
+        if (item.type === "clock_in" && item.base64) {
+          const bytes = base64ToUint8Array(item.base64);
+          const filePath = `${item.storeId}/${item.userId}/${Date.now()}.jpg`;
+          const { error: upErr } = await supabase.storage
+            .from("selfies")
+            .upload(filePath, bytes, { contentType: "image/jpeg" });
+          if (upErr) throw upErr;
+          const { data: pub } = supabase.storage.from("selfies").getPublicUrl(filePath);
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc("submit_clock_in", {
+            p_user_id: item.userId,
+            p_lat: item.lat,
+            p_lng: item.lng,
+            p_accuracy: item.accuracy,
+            p_selfie_url: pub.publicUrl,
+            p_device_id: item.deviceId,
+            p_device_info: { platform: "android-apk-offline", queuedAt: item.createdAt },
+          });
+          if (rpcErr) throw rpcErr;
+          if (rpcRes?.ok) {
+            synced++;
+            notifyOwner(
+              item.storeId,
+              `📸 <b>Absen Masuk Offline Tersinkron (${item.storeName})</b>\nNama: ${item.fullName}\nStatus: ${rpcRes.status}`
+            );
+          }
+        } else if (item.type === "clock_out") {
+          const { data: rpcRes, error: rpcErr } = await supabase.rpc("submit_clock_out", {
+            p_user_id: item.userId,
+            p_lat: item.lat,
+            p_lng: item.lng,
+            p_accuracy: item.accuracy,
+            p_device_id: item.deviceId,
+          });
+          if (rpcErr) throw rpcErr;
+          if (rpcRes?.ok) synced++;
+        }
+      } catch {
+        remaining.push(item);
+      }
+    }
+
+    await writeOfflineQueue(remaining);
+    setPendingCount(remaining.length);
+    if (synced > 0 && user) {
+      loadHistory(user.id);
+    }
+  }, [loadHistory, user]);
+
+  useEffect(() => {
+    if (!user) return;
+    syncOfflineQueue();
+    const t = setInterval(syncOfflineQueue, 30000);
+    return () => clearInterval(t);
+  }, [user, syncOfflineQueue]);
 
   // Watch GPS when logged in
   useEffect(() => {
@@ -312,12 +401,104 @@ export default function App() {
 
       setCameraOpen(false);
       loadHistory(user.id);
+      notifyOwner(
+        store.id,
+        `📸 <b>Absen Masuk (${store.name})</b>\nNama: ${user.full_name}\nStatus: <b>${rpcRes.status}</b>\nJarak: ${rpcRes.distance_meters}m`
+      );
       Alert.alert(
         "Absen Berhasil",
         `Kehadiran tercatat (${rpcRes.distance_meters}m • ${rpcRes.status}).`
       );
     } catch (err) {
-      Alert.alert("Gagal Absen", err instanceof Error ? err.message : "Error");
+      const msg = err instanceof Error ? err.message : "Error";
+      if (msg.toLowerCase().includes("network") || msg.toLowerCase().includes("fetch")) {
+        const photoFallback = await cameraRef.current
+          ?.takePictureAsync({ quality: 0.55, base64: true })
+          .catch(() => null);
+        if (photoFallback?.base64) {
+          const count = await enqueueOfflineItem({
+            id: `${Date.now()}`,
+            type: "clock_in",
+            userId: user.id,
+            storeId: store.id,
+            storeName: store.name,
+            fullName: user.full_name,
+            lat: coords.lat,
+            lng: coords.lng,
+            accuracy: coords.accuracy,
+            deviceId: await getStableDeviceId(),
+            base64: photoFallback.base64,
+            createdAt: new Date().toISOString(),
+          });
+          setPendingCount(count);
+          setCameraOpen(false);
+          Alert.alert(
+            "Tersimpan Offline",
+            "Koneksi internet terputus. Absen disimpan di HP dan akan dikirim otomatis saat sinyal kembali."
+          );
+          return;
+        }
+      }
+      Alert.alert("Gagal Absen", msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleClockOut = async () => {
+    if (!coords || !user || !store) return;
+    if (coords.mocked) {
+      Alert.alert("Diblokir", "Lokasi palsu (Fake GPS) terdeteksi.");
+      return;
+    }
+    setLoading(true);
+    try {
+      const deviceId = await getStableDeviceId();
+      const { data: rpcRes, error: rpcErr } = await supabase.rpc("submit_clock_out", {
+        p_user_id: user.id,
+        p_lat: coords.lat,
+        p_lng: coords.lng,
+        p_accuracy: coords.accuracy,
+        p_device_id: deviceId,
+      });
+      if (rpcErr) throw rpcErr;
+      if (!rpcRes?.ok) throw new Error(rpcRes?.error || "Absen pulang ditolak.");
+
+      const jam = Math.floor((rpcRes.worked_minutes ?? 0) / 60);
+      const mnt = (rpcRes.worked_minutes ?? 0) % 60;
+      loadHistory(user.id);
+      notifyOwner(
+        store.id,
+        `🏠 <b>Absen Pulang (${store.name})</b>\nNama: ${user.full_name}\nTotal Kerja: ${jam}j ${mnt}m\nLembur: ${rpcRes.overtime_minutes ?? 0}m`
+      );
+      Alert.alert(
+        "Absen Pulang Berhasil",
+        `Total kerja: ${jam}j ${mnt}m (Lembur: ${rpcRes.overtime_minutes ?? 0} menit).`
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Error";
+      if (msg.toLowerCase().includes("network") || msg.toLowerCase().includes("fetch")) {
+        const count = await enqueueOfflineItem({
+          id: `${Date.now()}`,
+          type: "clock_out",
+          userId: user.id,
+          storeId: store.id,
+          storeName: store.name,
+          fullName: user.full_name,
+          lat: coords.lat,
+          lng: coords.lng,
+          accuracy: coords.accuracy,
+          deviceId: await getStableDeviceId(),
+          createdAt: new Date().toISOString(),
+        });
+        setPendingCount(count);
+        Alert.alert(
+          "Tersimpan Offline",
+          "Absen pulang disimpan di HP dan akan dikirim otomatis saat sinyal kembali."
+        );
+      } else {
+        Alert.alert("Gagal Absen Pulang", msg);
+      }
     } finally {
       setLoading(false);
     }
@@ -340,6 +521,10 @@ export default function App() {
         reason: leaveReason.trim(),
       });
       if (error) throw error;
+      notifyOwner(
+        store.id,
+        `📝 <b>Pengajuan ${leaveType.toUpperCase()} (${store.name})</b>\nNama: ${user.full_name}\nAlasan: ${leaveReason.trim()}`
+      );
       setLeaveReason("");
       setLeaveOpen(false);
       Alert.alert("Terkirim", "Pengajuan izin/sakit berhasil dikirim ke pemilik toko.");
@@ -716,24 +901,63 @@ export default function App() {
               </View>
             </View>
 
-            {/* Hero CTA Absen Masuk */}
-            <TouchableOpacity
-              disabled={!inRadius}
-              activeOpacity={0.85}
-              onPress={openSelfieCamera}
-              style={{ opacity: inRadius ? 1 : 0.45 }}
-            >
-              <LinearGradient
-                colors={["#34D399", "#14B8A6", "#22D3EE"]}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-                style={styles.heroBtn}
+            {pendingCount > 0 && (
+              <TouchableOpacity
+                onPress={syncOfflineQueue}
+                style={[styles.radarCard, styles.radarWarn]}
               >
-                <Text style={styles.heroBtnText}>
-                  📸 Absen Masuk — Ketuk & Selfie
+                <Text style={styles.radarTitle}>
+                  ⏳ {pendingCount} absensi offline menunggu sinyal — Ketuk untuk sinkronkan
                 </Text>
-              </LinearGradient>
-            </TouchableOpacity>
+              </TouchableOpacity>
+            )}
+
+            {/* Hero CTA Absen Masuk / Pulang */}
+            {!todayLog ? (
+              <TouchableOpacity
+                disabled={!inRadius || loading}
+                activeOpacity={0.85}
+                onPress={openSelfieCamera}
+                style={{ opacity: inRadius ? 1 : 0.45 }}
+              >
+                <LinearGradient
+                  colors={["#34D399", "#14B8A6", "#22D3EE"]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.heroBtn}
+                >
+                  <Text style={styles.heroBtnText}>
+                    📸 Absen Masuk — Ketuk & Selfie
+                  </Text>
+                </LinearGradient>
+              </TouchableOpacity>
+            ) : !todayLog.clock_out_at ? (
+              <TouchableOpacity
+                disabled={!inRadius || loading}
+                activeOpacity={0.85}
+                onPress={handleClockOut}
+                style={{ opacity: inRadius ? 1 : 0.45 }}
+              >
+                <LinearGradient
+                  colors={["#FBBF24", "#F97316"]}
+                  start={{ x: 0, y: 0 }}
+                  end={{ x: 1, y: 0 }}
+                  style={styles.heroBtn}
+                >
+                  <Text style={styles.heroBtnText}>
+                    🏠 Absen Pulang (Clock-Out)
+                  </Text>
+                </LinearGradient>
+              </TouchableOpacity>
+            ) : (
+              <View style={[styles.radarCard, styles.radarValid]}>
+                <Text style={styles.radarTitle}>
+                  ✓ Absensi Hari Ini Selesai (
+                  {Math.floor((todayLog.worked_minutes ?? 0) / 60)}j{" "}
+                  {(todayLog.worked_minutes ?? 0) % 60}m kerja)
+                </Text>
+              </View>
+            )}
 
             {/* Tombol Sekunder Izin / Sakit */}
             <TouchableOpacity
