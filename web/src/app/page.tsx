@@ -162,6 +162,8 @@ export default function HomePage() {
                 type="button"
                 onClick={() => {
                   setRoleGate(null);
+                  setPhoneOrEmail("");
+                  setSecret("");
                   setError(null);
                 }}
                 className="text-xs text-slate-400 hover:text-white"

@@ -4,9 +4,14 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   Check,
   Clock,
+  Crosshair,
   LogOut,
   MapPin,
+  Plus,
   Radio,
+  RotateCcw,
+  Save,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
@@ -31,6 +36,23 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
     detail: string;
   } | null>(null);
 
+  // Pengaturan Lokasi Toko Asli (Poin 1)
+  const [storeName, setStoreName] = useState(store.name);
+  const [storeAddress, setStoreAddress] = useState(store.address ?? "");
+  const [storeLat, setStoreLat] = useState(String(store.latitude));
+  const [storeLng, setStoreLng] = useState(String(store.longitude));
+  const [storeMsg, setStoreMsg] = useState<string | null>(null);
+  const [savingStore, setSavingStore] = useState(false);
+
+  // Kelola Karyawan Asli (Poin 2)
+  const [addStaffOpen, setAddStaffOpen] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newJob, setNewJob] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [newPin, setNewPin] = useState("");
+  const [staffError, setStaffError] = useState<string | null>(null);
+  const [savingStaff, setSavingStaff] = useState(false);
+
   const loadData = useCallback(async () => {
     if (!supabase) return;
     const today = new Date().toISOString().slice(0, 10);
@@ -42,7 +64,8 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
           .select("*")
           .eq("store_id", store.id)
           .eq("role", "staff")
-          .eq("is_active", true),
+          .eq("is_active", true)
+          .order("full_name", { ascending: true }),
         supabase
           .from("attendance_logs")
           .select("*")
@@ -77,6 +100,11 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
         { event: "*", schema: "public", table: "leave_requests", filter: `store_id=eq.${store.id}` },
         () => loadData()
       )
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "users", filter: `store_id=eq.${store.id}` },
+        () => loadData()
+      )
       .subscribe();
 
     return () => {
@@ -91,6 +119,93 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
       .from("stores")
       .update({ geofence_radius_m: nextRadius })
       .eq("id", store.id);
+  };
+
+  const useCurrentGpsForStore = () => {
+    if (!("geolocation" in navigator)) {
+      setStoreMsg("Browser tidak mendukung GPS.");
+      return;
+    }
+    setStoreMsg("Mengambil koordinat GPS saat ini...");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setStoreLat(pos.coords.latitude.toFixed(8));
+        setStoreLng(pos.coords.longitude.toFixed(8));
+        setStoreMsg(`Koordinat diambil (akurasi ±${Math.round(pos.coords.accuracy)}m). Klik Simpan untuk menerapkan.`);
+      },
+      (err) => {
+        setStoreMsg(`Gagal mengambil GPS: ${err.message || "Pastikan izin lokasi aktif."}`);
+      },
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  };
+
+  const saveStoreLocation = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    const latNum = Number(storeLat);
+    const lngNum = Number(storeLng);
+    if (Number.isNaN(latNum) || Number.isNaN(lngNum)) {
+      setStoreMsg("Latitude / Longitude harus berupa angka desimal yang valid.");
+      return;
+    }
+    setSavingStore(true);
+    setStoreMsg(null);
+    const { error } = await supabase
+      .from("stores")
+      .update({
+        name: storeName.trim() || store.name,
+        address: storeAddress.trim() || null,
+        latitude: latNum,
+        longitude: lngNum,
+      })
+      .eq("id", store.id);
+
+    setSavingStore(false);
+    setStoreMsg(error ? `Gagal menyimpan: ${error.message}` : "Lokasi & profil toko berhasil disimpan ke Supabase.");
+  };
+
+  const handleAddStaff = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!supabase) return;
+    if (newPin.trim().length !== 6 || !/^\d{6}$/.test(newPin.trim())) {
+      setStaffError("PIN wajib berupa 6 digit angka.");
+      return;
+    }
+    setSavingStaff(true);
+    setStaffError(null);
+    const { error } = await supabase.from("users").insert({
+      store_id: store.id,
+      full_name: newName.trim(),
+      job_title: newJob.trim() || "Staf Toko",
+      phone_number: newPhone.trim(),
+      pin_hash: newPin.trim(),
+      role: "staff",
+      is_active: true,
+    });
+    setSavingStaff(false);
+    if (error) {
+      setStaffError(error.message);
+      return;
+    }
+    setNewName("");
+    setNewJob("");
+    setNewPhone("");
+    setNewPin("");
+    setAddStaffOpen(false);
+    loadData();
+  };
+
+  const resetDeviceBinding = async (staffId: string) => {
+    if (!supabase) return;
+    await supabase.from("users").update({ bound_device_id: null }).eq("id", staffId);
+    loadData();
+  };
+
+  const deactivateStaff = async (staffId: string) => {
+    if (!supabase) return;
+    await supabase.from("users").update({ is_active: false }).eq("id", staffId);
+    loadData();
   };
 
   const reviewLeave = async (leaveId: string, decision: "approved" | "rejected") => {
@@ -125,7 +240,7 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
         <div>
           <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-400">
             <Radio className="h-3.5 w-3.5 animate-pulse" />
-            <span>LIVE MONITORING • {store.name}</span>
+            <span>LIVE MONITORING • {storeName}</span>
           </div>
           <h1 className="text-2xl font-extrabold text-white">
             Dashboard Pemilik Toko
@@ -134,13 +249,22 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
             Pemantau: {owner.full_name} • Radius Aktif: {radius}m
           </p>
         </div>
-        <button
-          onClick={onLogout}
-          className="glass-card rounded-xl px-4 py-2 text-sm text-slate-300 hover:text-white inline-flex items-center gap-2"
-        >
-          <LogOut className="h-4 w-4" />
-          Keluar
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setAddStaffOpen(true)}
+            className="rounded-xl px-4 py-2 text-sm font-bold text-slate-950 bg-gradient-to-r from-emerald-400 to-cyan-400 inline-flex items-center gap-1.5"
+          >
+            <Plus className="h-4 w-4" />
+            Tambah Karyawan
+          </button>
+          <button
+            onClick={onLogout}
+            className="glass-card rounded-xl px-4 py-2 text-sm text-slate-300 hover:text-white inline-flex items-center gap-2"
+          >
+            <LogOut className="h-4 w-4" />
+            Keluar
+          </button>
+        </div>
       </header>
 
       <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -171,7 +295,7 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="font-bold text-white flex items-center gap-2">
               <Users className="h-4 w-4 text-emerald-400" />
-              Daftar Kehadiran Hari Ini
+              Daftar Kehadiran & Karyawan
             </h2>
             <div className="flex gap-1.5">
               {(["all", "hadir", "izin", "belum"] as const).map((tab) => (
@@ -202,7 +326,7 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
               return (
                 <div
                   key={staff.id}
-                  className="flex items-center justify-between gap-3 rounded-xl bg-slate-900/60 border border-slate-800 p-3"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl bg-slate-900/60 border border-slate-800 p-3"
                 >
                   <div className="flex items-center gap-3">
                     {log ? (
@@ -234,7 +358,7 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
                         {staff.full_name}
                       </p>
                       <p className="text-xs text-slate-400">
-                        {staff.job_title || "Staf"} •{" "}
+                        {staff.job_title || "Staf"} • {staff.phone_number} •{" "}
                         {log
                           ? `Masuk ${new Date(log.clock_in_at).toLocaleTimeString("id-ID", {
                               hour: "2-digit",
@@ -246,17 +370,35 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
                       </p>
                     </div>
                   </div>
-                  <span
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
-                      log
-                        ? "bg-emerald-500/15 text-emerald-300"
-                        : isLeave
-                        ? "bg-amber-500/15 text-amber-300"
-                        : "bg-slate-800 text-slate-400"
-                    }`}
-                  >
-                    {log ? log.status : isLeave ? "izin" : "belum"}
-                  </span>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-1 rounded-full text-xs font-semibold ${
+                        log
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : isLeave
+                          ? "bg-amber-500/15 text-amber-300"
+                          : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {log ? log.status : isLeave ? "izin" : "belum"}
+                    </span>
+                    {staff.bound_device_id && (
+                      <button
+                        onClick={() => resetDeviceBinding(staff.id)}
+                        title="Reset Device ID (jika karyawan ganti HP)"
+                        className="p-1.5 rounded-lg bg-slate-800 text-slate-300 hover:text-cyan-300"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    <button
+                      onClick={() => deactivateStaff(staff.id)}
+                      title="Nonaktifkan Karyawan"
+                      className="p-1.5 rounded-lg bg-slate-800 text-slate-400 hover:text-rose-400"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               );
             })}
@@ -264,29 +406,79 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
         </section>
 
         <aside className="space-y-6">
-          <div className="glass-card rounded-2xl p-5 space-y-3">
-            <h2 className="font-bold text-white flex items-center gap-2">
-              <MapPin className="h-4 w-4 text-cyan-400" />
-              Radius Geofencing Toko
-            </h2>
-            <p className="text-xs text-slate-400">
-              Geser untuk mengatur jarak toleransi absensi karyawan (10m – 100m).
-            </p>
-            <input
-              type="range"
-              min={10}
-              max={100}
-              step={5}
-              value={radius}
-              onChange={(e) => updateRadius(Number(e.target.value))}
-              className="w-full accent-emerald-400"
-            />
-            <div className="flex justify-between text-xs font-semibold text-emerald-300">
-              <span>10m</span>
-              <span>Aktif: {radius} Meter</span>
-              <span>100m</span>
+          <form onSubmit={saveStoreLocation} className="glass-card rounded-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-white flex items-center gap-2">
+                <MapPin className="h-4 w-4 text-cyan-400" />
+                Lokasi Toko & Geofencing
+              </h2>
+              <button
+                type="button"
+                onClick={useCurrentGpsForStore}
+                className="text-xs text-emerald-400 hover:text-emerald-300 inline-flex items-center gap-1 font-semibold"
+              >
+                <Crosshair className="h-3.5 w-3.5" />
+                GPS Saat Ini
+              </button>
             </div>
-          </div>
+
+            <input
+              value={storeName}
+              onChange={(e) => setStoreName(e.target.value)}
+              placeholder="Nama Toko"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+            />
+            <input
+              value={storeAddress}
+              onChange={(e) => setStoreAddress(e.target.value)}
+              placeholder="Alamat Toko"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+            />
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={storeLat}
+                onChange={(e) => setStoreLat(e.target.value)}
+                placeholder="Latitude"
+                className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+              <input
+                value={storeLng}
+                onChange={(e) => setStoreLng(e.target.value)}
+                placeholder="Longitude"
+                className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3 py-2 text-xs text-white"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingStore}
+              className="w-full rounded-xl py-2 text-xs font-bold text-slate-950 bg-cyan-400 hover:bg-cyan-300 inline-flex items-center justify-center gap-1.5"
+            >
+              <Save className="h-3.5 w-3.5" />
+              {savingStore ? "Menyimpan..." : "Simpan Lokasi Toko"}
+            </button>
+            {storeMsg && <p className="text-xs text-emerald-300">{storeMsg}</p>}
+
+            <div className="pt-2 border-t border-slate-800 space-y-2">
+              <p className="text-xs text-slate-400">
+                Radius Toleransi Absen (10m – 100m):
+              </p>
+              <input
+                type="range"
+                min={10}
+                max={100}
+                step={5}
+                value={radius}
+                onChange={(e) => updateRadius(Number(e.target.value))}
+                className="w-full accent-emerald-400"
+              />
+              <div className="flex justify-between text-xs font-semibold text-emerald-300">
+                <span>10m</span>
+                <span>Aktif: {radius} Meter</span>
+                <span>100m</span>
+              </div>
+            </div>
+          </form>
 
           <div className="glass-card rounded-2xl p-5 space-y-3">
             <h2 className="font-bold text-white flex items-center gap-2">
@@ -337,6 +529,62 @@ export default function OwnerDashboardView({ owner, store, onLogout }: Props) {
           </div>
         </aside>
       </div>
+
+      {addStaffOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleAddStaff}
+            className="glass-card rounded-3xl max-w-sm w-full p-5 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-bold text-white">Tambah Karyawan Baru</h2>
+              <button
+                type="button"
+                onClick={() => setAddStaffOpen(false)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <input
+              required
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Nama Lengkap"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+            <input
+              value={newJob}
+              onChange={(e) => setNewJob(e.target.value)}
+              placeholder="Jabatan (cth: Kasir / Gudang)"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+            <input
+              required
+              value={newPhone}
+              onChange={(e) => setNewPhone(e.target.value)}
+              placeholder="Nomor HP (cth: 08123456780)"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+            <input
+              required
+              maxLength={6}
+              value={newPin}
+              onChange={(e) => setNewPin(e.target.value)}
+              placeholder="PIN 6 Digit (cth: 123456)"
+              className="w-full rounded-xl bg-slate-900/80 border border-slate-700 px-3.5 py-2.5 text-sm text-white"
+            />
+            {staffError && <p className="text-xs text-rose-300">{staffError}</p>}
+            <button
+              type="submit"
+              disabled={savingStaff}
+              className="w-full rounded-xl py-3 font-bold text-slate-950 bg-gradient-to-r from-emerald-400 to-cyan-400"
+            >
+              {savingStaff ? "Menyimpan..." : "Simpan Karyawan"}
+            </button>
+          </form>
+        </div>
+      )}
 
       {previewPhoto && (
         <div className="fixed inset-0 z-50 bg-slate-950/90 flex items-center justify-center p-4">
